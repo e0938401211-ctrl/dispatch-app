@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // ===================================================
@@ -454,6 +456,14 @@ class AppStore extends ChangeNotifier {
     }
     events.sort((a, b) => a.time.compareTo(b.time));
     return events;
+  }
+
+  // 今天最後一次有定位的打卡（給地圖用）
+  TimelineEvent? lastLocationToday(String hostessId) {
+    final events = eventsOnDay(hostessId, businessDay(DateTime.now()))
+        .where((e) => e.loc != null)
+        .toList();
+    return events.isEmpty ? null : events.last;
   }
 
   String nameOf(String hostessId) {
@@ -1395,6 +1405,8 @@ class _AdminHomeState extends State<AdminHome> {
         if (tab == 0) {
           body = AdminTodayView();
         } else if (tab == 1) {
+          body = MapView();
+        } else if (tab == 2) {
           body = AdminStatsView();
         } else {
           body = RosterView();
@@ -1415,7 +1427,7 @@ class _AdminHomeState extends State<AdminHome> {
             logoutButton(context),
           ]),
           body: body,
-          floatingActionButton: tab == 2
+          floatingActionButton: tab == 3
               ? FloatingActionButton(
                   backgroundColor: gold,
                   foregroundColor: Colors.black,
@@ -1426,10 +1438,13 @@ class _AdminHomeState extends State<AdminHome> {
           bottomNavigationBar: BottomNavigationBar(
             currentIndex: tab,
             selectedItemColor: Colors.black,
+            type: BottomNavigationBarType.fixed,
             onTap: (i) => setState(() => tab = i),
             items: [
               BottomNavigationBarItem(
                   icon: Icon(Icons.today), label: tr('今日')),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.map), label: tr('地圖')),
               BottomNavigationBarItem(
                   icon: Icon(Icons.bar_chart), label: tr('統計')),
               BottomNavigationBarItem(
@@ -2107,6 +2122,175 @@ class _RegisterPageState extends State<RegisterPage> {
 }
 
 // ===================================================
+// 地圖（管理員）：顯示每位小姐最後一次打卡的位置
+// 用免費的 OpenStreetMap，不需要申請金鑰
+// ===================================================
+class MapView extends StatelessWidget {
+  final mapController = MapController();
+  MapView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // 整理出每位小姐今天最後的位置
+    final people = <({Hostess h, TimelineEvent ev})>[];
+    for (final h in store.approvedHostesses) {
+      final ev = store.lastLocationToday(h.id);
+      if (ev != null) people.add((h: h, ev: ev));
+    }
+
+    // 決定地圖中心：優先用店家，其次用第一個人的位置，再不然用預設（台北）
+    LatLng center;
+    double zoom = 15;
+    if (store.hasStoreLocation) {
+      center = LatLng(store.storeLat!, store.storeLng!);
+    } else if (people.isNotEmpty) {
+      center = LatLng(people.first.ev.loc!.lat, people.first.ev.loc!.lng);
+    } else {
+      center = LatLng(25.0330, 121.5654); // 台北
+      zoom = 12;
+    }
+
+    final markers = <Marker>[];
+
+    // 店家位置（金色店鋪圖示）
+    if (store.hasStoreLocation) {
+      markers.add(Marker(
+        point: LatLng(store.storeLat!, store.storeLng!),
+        width: 120,
+        height: 60,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.store, color: gold, size: 36),
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: 4),
+              color: Colors.white70,
+              child: Text(tr('店家'),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ));
+    }
+
+    // 每位小姐
+    for (final p in people) {
+      final loc = p.ev.loc!;
+      final status = store.statusOf(p.h.id);
+      markers.add(Marker(
+        point: LatLng(loc.lat, loc.lng),
+        width: 140,
+        height: 64,
+        child: GestureDetector(
+          onTap: () => showDialog(
+            context: context,
+            builder: (c) => AlertDialog(
+              title: Text(p.h.name),
+              content: Text(
+                '${p.ev.label}\n'
+                '${fmtTime(p.ev.time)}・${locationText(loc)}',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(c);
+                    openMap(loc.lat, loc.lng);
+                  },
+                  child: Text(tr('在 Google 地圖開啟')),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: Text(tr('關閉')),
+                ),
+              ],
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: status.color,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(p.h.name,
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold)),
+              ),
+              Icon(Icons.location_on, color: status.color, size: 32),
+            ],
+          ),
+        ),
+      ));
+    }
+
+    return Stack(
+      children: [
+        FlutterMap(
+          mapController: mapController,
+          options: MapOptions(initialCenter: center, initialZoom: zoom),
+          children: [
+            TileLayer(
+              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              userAgentPackageName: 'com.jinjue.attendance',
+            ),
+            // 店家允許範圍的圓圈
+            if (store.hasStoreLocation)
+              CircleLayer(
+                circles: [
+                  CircleMarker(
+                    point: LatLng(store.storeLat!, store.storeLng!),
+                    radius: store.radius,
+                    useRadiusInMeter: true,
+                    color: gold.withValues(alpha: 0.12),
+                    borderColor: gold,
+                    borderStrokeWidth: 1.5,
+                  ),
+                ],
+              ),
+            MarkerLayer(markers: markers),
+          ],
+        ),
+
+        // 上方說明條
+        Positioned(
+          top: 8,
+          left: 8,
+          right: 8,
+          child: Card(
+            color: Colors.white.withValues(alpha: 0.92),
+            child: Padding(
+              padding: EdgeInsets.all(10),
+              child: Text(
+                people.isEmpty
+                    ? tr('今天還沒有人打卡定位')
+                    : tr('顯示 {0} 位的最後打卡位置（非即時追蹤）', [people.length]),
+                style: TextStyle(fontSize: 13),
+              ),
+            ),
+          ),
+        ),
+
+        // 回到店家 / 定位中心
+        Positioned(
+          right: 12,
+          bottom: 12,
+          child: FloatingActionButton.small(
+            backgroundColor: Colors.white,
+            foregroundColor: Colors.black,
+            onPressed: () => mapController.move(center, zoom),
+            child: Icon(Icons.my_location),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ===================================================
 // 店家位置設定（管理員）
 // ===================================================
 class StoreSettingsPage extends StatefulWidget {
@@ -2322,6 +2506,18 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 // 要改泰文翻譯就改這裡，左邊的中文不要動
 // ===================================================
 const Map<String, String> thaiText = {
+  '地圖':
+      'แผนที่',
+  '店家':
+      'ร้าน',
+  '在 Google 地圖開啟':
+      'เปิดใน Google Maps',
+  '關閉':
+      'ปิด',
+  '今天還沒有人打卡定位':
+      'วันนี้ยังไม่มีใครลงเวลาพร้อมตำแหน่ง',
+  '顯示 {0} 位的最後打卡位置（非即時追蹤）':
+      'แสดงตำแหน่งลงเวลาล่าสุดของ {0} คน（ไม่ใช่การติดตามแบบเรียลไทม์）',
   '再上班（新的一輪）':
       'เข้างานอีกครั้ง（รอบใหม่）',
   '請輸入外出地點':
