@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // Firebase 專案設定（金爵國際 jinjue-bb2e4）
 const firebaseOptions = FirebaseOptions(
@@ -17,7 +18,6 @@ const firebaseOptions = FirebaseOptions(
   appId: '1:407139762657:web:20914af0c4bc16495692a0',
   measurementId: 'G-KFZVCVQD9Y',
 );
-import 'package:url_launcher/url_launcher.dart';
 
 // ===================================================
 // 金爵國際 出勤管理
