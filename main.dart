@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // ===================================================
@@ -11,8 +12,80 @@ import 'package:url_launcher/url_launcher.dart';
 // 下一步接 Firebase 後，大家的手機就會同步。
 // ===================================================
 
-void main() {
-  runApp(const MyApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await loadLanguage(); // 讀取上次選的語言
+  runApp(MyApp());
+}
+
+// ===================================================
+// 語言（中文 / 泰文）
+// 畫面上的中文都用 tr('中文') 包起來，選泰文時會查下面的 thaiText 表
+// ===================================================
+String lang = 'zh'; // 'zh' = 中文，'th' = ไทย
+
+Future<void> loadLanguage() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    lang = prefs.getString('lang') ?? 'zh';
+  } catch (_) {}
+}
+
+// 切換語言：存起來，並讓所有畫面重畫
+Future<void> setLanguage(String newLang) async {
+  lang = newLang;
+  final root = WidgetsBinding.instance.rootElement;
+  if (root != null) {
+    void mark(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(mark);
+    }
+
+    root.visitChildren(mark);
+  }
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('lang', newLang);
+  } catch (_) {}
+}
+
+// 翻譯：tr('距離店家 {0} 公尺', [35]) → 中文或泰文
+String tr(String zh, [List<Object?> args = const []]) {
+  var text = lang == 'th' ? (thaiText[zh] ?? zh) : zh;
+  for (var i = 0; i < args.length; i++) {
+    text = text.replaceAll('{$i}', '${args[i]}');
+  }
+  return text;
+}
+
+// 右上角的語言切換按鈕
+class LanguageButton extends StatelessWidget {
+  final Color color;
+  LanguageButton({super.key, this.color = Colors.white});
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: '語言 / ภาษา',
+      onSelected: setLanguage,
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem(value: 'zh', checked: lang == 'zh', child: Text('中文')),
+        CheckedPopupMenuItem(value: 'th', checked: lang == 'th', child: Text('ไทย')),
+      ],
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.translate, color: color, size: 20),
+            SizedBox(width: 4),
+            Text(lang == 'th' ? 'ไทย' : '中文',
+                style: TextStyle(color: color, fontSize: 14)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 const String appName = '金爵國際';
@@ -20,7 +93,7 @@ const Color gold = Color(0xFFC9A227);
 const Color pageBg = Color(0xFFF5F5F5);
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  MyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +101,7 @@ class MyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: appName,
       theme: ThemeData(colorSchemeSeed: gold),
-      home: const LoginPage(),
+      home: LoginPage(),
     );
   }
 }
@@ -39,12 +112,15 @@ class MyApp extends StatelessWidget {
 String two(int n) => n.toString().padLeft(2, '0');
 String fmtTime(DateTime t) => '${two(t.hour)}:${two(t.minute)}';
 const List<String> weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-String fmtDate(DateTime d) => '${d.month}/${d.day}（${weekdays[d.weekday - 1]}）';
+const List<String> thaiWeekdays = ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'];
+String fmtDate(DateTime d) => lang == 'th'
+    ? '${d.day}/${d.month} (${thaiWeekdays[d.weekday - 1]})'
+    : '${d.month}/${d.day}（${weekdays[d.weekday - 1]}）';
 DateTime dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
 // 營業日：早上 8 點才換日，所以晚上上班、凌晨下班都算同一天
 DateTime businessDay(DateTime t) =>
-    dateOnly(t.subtract(const Duration(hours: 8)));
+    dateOnly(t.subtract(Duration(hours: 8)));
 
 bool inRange(DateTime day, DateTime start, DateTime end) =>
     !day.isBefore(start) && day.isBefore(end);
@@ -55,7 +131,7 @@ AppBar blackBar(String title, {List<Widget>? actions}) {
     foregroundColor: Colors.white,
     centerTitle: true,
     title: Text(title),
-    actions: actions,
+    actions: [...?actions, LanguageButton()],
   );
 }
 
@@ -63,7 +139,7 @@ void toast(BuildContext context, String text) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(
-      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+      SnackBar(content: Text(text), duration: Duration(seconds: 2)),
     );
 }
 
@@ -77,11 +153,11 @@ Future<bool> confirmDialog(
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(c, false),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         TextButton(
           onPressed: () => Navigator.pop(c, true),
-          child: const Text('確定'),
+          child: Text(tr('確定')),
         ),
       ],
     ),
@@ -91,14 +167,14 @@ Future<bool> confirmDialog(
 
 Widget logoutButton(BuildContext context) {
   return IconButton(
-    icon: const Icon(Icons.logout),
-    tooltip: '登出',
+    icon: Icon(Icons.logout),
+    tooltip: tr('登出'),
     onPressed: () async {
-      final ok = await confirmDialog(context, '登出', '確定要登出嗎？');
+      final ok = await confirmDialog(context, tr('登出'), tr('確定要登出嗎？'));
       if (ok && context.mounted) {
         Navigator.pushAndRemoveUntil(
           context,
-          MaterialPageRoute(builder: (_) => const LoginPage()),
+          MaterialPageRoute(builder: (_) => LoginPage()),
           (route) => false,
         );
       }
@@ -114,7 +190,7 @@ Widget bigButton(
     child: ElevatedButton.icon(
       onPressed: onPressed,
       icon: Icon(icon),
-      label: Text(label, style: const TextStyle(fontSize: 18)),
+      label: Text(label, style: TextStyle(fontSize: 18)),
       style: ElevatedButton.styleFrom(
         backgroundColor: color,
         foregroundColor: Colors.white,
@@ -128,15 +204,15 @@ Widget bigButton(
 Widget statBox(String label, String value, {Color color = Colors.black}) {
   return Expanded(
     child: Container(
-      padding: const EdgeInsets.symmetric(vertical: 14),
+      padding: EdgeInsets.symmetric(vertical: 14),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
         children: [
-          Text(label, style: const TextStyle(color: Colors.grey)),
-          const SizedBox(height: 4),
+          Text(label, style: TextStyle(color: Colors.grey)),
+          SizedBox(height: 4),
           Text(
             value,
             style: TextStyle(
@@ -153,10 +229,10 @@ Widget statBox(String label, String value, {Color color = Colors.black}) {
 
 Widget sectionTitle(String text) {
   return Padding(
-    padding: const EdgeInsets.only(top: 20, bottom: 8),
+    padding: EdgeInsets.only(top: 20, bottom: 8),
     child: Text(
       text,
-      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
     ),
   );
 }
@@ -228,13 +304,13 @@ extension WorkStatusText on WorkStatus {
   String get label {
     switch (this) {
       case WorkStatus.notIn:
-        return '未到';
+        return tr('未到');
       case WorkStatus.inStore:
-        return '在店';
+        return tr('在店');
       case WorkStatus.out:
-        return '外出中';
+        return tr('外出中');
       case WorkStatus.off:
-        return '已下班';
+        return tr('已下班');
     }
   }
 
@@ -366,19 +442,19 @@ class AppStore extends ChangeNotifier {
     for (final a in attendances) {
       if (a.hostessId == hostessId && businessDay(a.clockIn) == day) {
         events.add(TimelineEvent(
-            a.clockIn, '上班打卡', Icons.login, Colors.green, a.inLoc));
+            a.clockIn, tr('上班打卡'), Icons.login, Colors.green, a.inLoc));
         if (a.clockOut != null) {
           events.add(TimelineEvent(
-              a.clockOut!, '下班打卡', Icons.logout, Colors.red, a.outLoc));
+              a.clockOut!, tr('下班打卡'), Icons.logout, Colors.red, a.outLoc));
         }
       }
     }
     for (final d in dispatchesOnDay(hostessId, day)) {
-      events.add(TimelineEvent(d.outTime, '外出：${d.place}',
+      events.add(TimelineEvent(d.outTime, tr('外出：{0}', [d.place]),
           Icons.directions_car, Colors.orange, d.outLoc));
       if (d.backTime != null) {
         events.add(TimelineEvent(
-            d.backTime!, '回店', Icons.storefront, Colors.blue, d.backLoc));
+            d.backTime!, tr('回店'), Icons.storefront, Colors.blue, d.backLoc));
       }
     }
     events.sort((a, b) => a.time.compareTo(b.time));
@@ -389,7 +465,7 @@ class AppStore extends ChangeNotifier {
     for (final h in hostesses) {
       if (h.id == hostessId) return h.name;
     }
-    return '（已刪除）';
+    return tr('（已刪除）');
   }
 
   // ---------- 打卡動作 ----------
@@ -517,7 +593,7 @@ class AppStore extends ChangeNotifier {
             hostessId: h.id,
             place: commonPlaces[(d + i + k) % commonPlaces.length],
             outTime: o,
-            backTime: o.add(const Duration(minutes: 70)),
+            backTime: o.add(Duration(minutes: 70)),
           ));
         }
       }
@@ -525,28 +601,28 @@ class AppStore extends ChangeNotifier {
 
     // 今天：放幾筆讓畫面有東西看
     final now = DateTime.now();
-    final dayStart = today.add(const Duration(hours: 8));
-    if (now.subtract(const Duration(hours: 3)).isAfter(dayStart)) {
+    final dayStart = today.add(Duration(hours: 8));
+    if (now.subtract(Duration(hours: 3)).isAfter(dayStart)) {
       final h0 = hostesses[0].id;
       final h1 = hostesses[1].id;
       final h2 = hostesses[2].id;
       attendances.add(Attendance(
-          hostessId: h0, clockIn: now.subtract(const Duration(hours: 2))));
+          hostessId: h0, clockIn: now.subtract(Duration(hours: 2))));
       dispatches.add(Dispatch(
         hostessId: h0,
         place: commonPlaces[0],
-        outTime: now.subtract(const Duration(minutes: 90)),
-        backTime: now.subtract(const Duration(minutes: 30)),
+        outTime: now.subtract(Duration(minutes: 90)),
+        backTime: now.subtract(Duration(minutes: 30)),
       ));
       attendances.add(Attendance(
-          hostessId: h1, clockIn: now.subtract(const Duration(hours: 3))));
+          hostessId: h1, clockIn: now.subtract(Duration(hours: 3))));
       dispatches.add(Dispatch(
         hostessId: h1,
         place: commonPlaces[1],
-        outTime: now.subtract(const Duration(minutes: 40)),
+        outTime: now.subtract(Duration(minutes: 40)),
       ));
       attendances.add(Attendance(
-          hostessId: h2, clockIn: now.subtract(const Duration(hours: 1))));
+          hostessId: h2, clockIn: now.subtract(Duration(hours: 1))));
     }
   }
 }
@@ -562,12 +638,12 @@ Future<LocationPoint?> getCurrentLocation(BuildContext context) async {
   showDialog(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const AlertDialog(
+    builder: (_) => AlertDialog(
       content: Row(
         children: [
           CircularProgressIndicator(),
           SizedBox(width: 20),
-          Expanded(child: Text('定位中，請稍候…')),
+          Expanded(child: Text(tr('定位中，請稍候…'))),
         ],
       ),
     ),
@@ -584,12 +660,12 @@ Future<LocationPoint?> getCurrentLocation(BuildContext context) async {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        error = '沒有定位權限，請到手機設定允許使用位置';
+        error = tr('沒有定位權限，請到手機設定允許使用位置');
       }
     }
     if (error == null) {
       final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
+        locationSettings: LocationSettings(
           accuracy: LocationAccuracy.best,
           timeLimit: Duration(seconds: 20),
         ),
@@ -601,7 +677,7 @@ Future<LocationPoint?> getCurrentLocation(BuildContext context) async {
       );
     }
   } catch (e) {
-    error = '定位失敗：請確認手機定位已開啟，並允許 Safari 使用位置';
+    error = tr('定位失敗：請確認手機定位已開啟，並允許 Safari 使用位置');
   }
 
   if (context.mounted) {
@@ -620,10 +696,10 @@ Future<void> openMap(double lat, double lng) async {
 
 // 位置的文字說明，例如「距離店家 35 公尺」
 String locationText(LocationPoint? loc) {
-  if (loc == null) return '沒有定位';
+  if (loc == null) return tr('沒有定位');
   final d = store.distanceToStore(loc);
-  var text = d == null ? '已記錄位置' : '距離店家 ${d.round()} 公尺';
-  if (loc.accuracy > 100) text += '（訊號弱，誤差約 ${loc.accuracy.round()} 公尺）';
+  var text = d == null ? tr('已記錄位置') : tr('距離店家 {0} 公尺', [d.round()]);
+  if (loc.accuracy > 100) text += tr('（訊號弱，誤差約 {0} 公尺）', [loc.accuracy.round()]);
   return text;
 }
 
@@ -640,22 +716,18 @@ Future<bool> ensureLocationConsent(BuildContext context, Hostess h) async {
     context: context,
     barrierDismissible: false,
     builder: (c) => AlertDialog(
-      title: const Text('打卡定位說明'),
-      content: const Text(
-        '按打卡按鈕（上班、外出、回店、下班）時，會記錄你當下的位置。\n\n'
-        '・只在按下打卡的那一刻記錄，不會持續追蹤\n'
-        '・用途：確認出勤\n'
-        '・管理員可以查看你的打卡位置\n\n'
-        '按「同意」後，手機會詢問是否允許使用位置，請按「允許」。',
+      title: Text(tr('打卡定位說明')),
+      content: Text(
+        tr('按打卡按鈕（上班、外出、回店、下班）時，會記錄你當下的位置。\n\n・只在按下打卡的那一刻記錄，不會持續追蹤\n・用途：確認出勤\n・管理員可以查看你的打卡位置\n\n按「同意」後，手機會詢問是否允許使用位置，請按「允許」。'),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(c, false),
-          child: const Text('不同意'),
+          child: Text(tr('不同意')),
         ),
         TextButton(
           onPressed: () => Navigator.pop(c, true),
-          child: const Text('同意'),
+          child: Text(tr('同意')),
         ),
       ],
     ),
@@ -673,14 +745,14 @@ Future<bool> ensureLocationConsent(BuildContext context, Hostess h) async {
 class StatusChip extends StatelessWidget {
   final WorkStatus status;
   final bool large;
-  const StatusChip({super.key, required this.status, this.large = false});
+  StatusChip({super.key, required this.status, this.large = false});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: large
-          ? const EdgeInsets.symmetric(horizontal: 18, vertical: 6)
-          : const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          ? EdgeInsets.symmetric(horizontal: 18, vertical: 6)
+          : EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: status.color,
         borderRadius: BorderRadius.circular(20),
@@ -701,7 +773,7 @@ class StatusChip extends StatelessWidget {
 // 登入頁
 // ===================================================
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  LoginPage({super.key});
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -725,35 +797,35 @@ class _LoginPageState extends State<LoginPage> {
     final password = passwordController.text;
 
     if (account.isEmpty || password.isEmpty) {
-      toast(context, '請輸入帳號和密碼');
+      toast(context, tr('請輸入帳號和密碼'));
       return;
     }
     if (password.length < 6) {
-      toast(context, '密碼至少 6 碼');
+      toast(context, tr('密碼至少 6 碼'));
       return;
     }
 
     if (isAdmin) {
       if (account != 'admin' || password != '123456') {
-        toast(context, '管理員帳號或密碼錯誤');
+        toast(context, tr('管理員帳號或密碼錯誤'));
         return;
       }
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const AdminHome()),
+        MaterialPageRoute(builder: (_) => AdminHome()),
       );
     } else {
       final h = store.findByPhone(account);
       if (h == null) {
-        toast(context, '查無此手機號碼，請先註冊');
+        toast(context, tr('查無此手機號碼，請先註冊'));
         return;
       }
       if (h.password != password) {
-        toast(context, '密碼錯誤');
+        toast(context, tr('密碼錯誤'));
         return;
       }
       if (!h.approved) {
-        toast(context, '帳號審核中，請等管理員核准');
+        toast(context, tr('帳號審核中，請等管理員核准'));
         return;
       }
       Navigator.pushReplacement(
@@ -772,7 +844,7 @@ class _LoginPageState extends State<LoginPage> {
           accountController.clear();
         }),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: EdgeInsets.symmetric(vertical: 12),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected ? gold : Colors.transparent,
@@ -810,7 +882,7 @@ class _LoginPageState extends State<LoginPage> {
         suffixIcon: suffix,
         filled: true,
         fillColor: Colors.white,
-        contentPadding: const EdgeInsets.symmetric(vertical: 14),
+        contentPadding: EdgeInsets.symmetric(vertical: 14),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(30),
           borderSide: BorderSide.none,
@@ -824,14 +896,21 @@ class _LoginPageState extends State<LoginPage> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Center(
+        child: Stack(
+          children: [
+            Positioned(
+              top: 4,
+              right: 4,
+              child: LanguageButton(color: gold),
+            ),
+            Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 36),
+            padding: EdgeInsets.symmetric(horizontal: 36),
             child: Column(
               children: [
-                const Icon(Icons.diamond_outlined, size: 80, color: gold),
-                const SizedBox(height: 8),
-                const Text(
+                Icon(Icons.diamond_outlined, size: 80, color: gold),
+                SizedBox(height: 8),
+                Text(
                   appName,
                   style: TextStyle(
                     color: gold,
@@ -839,31 +918,31 @@ class _LoginPageState extends State<LoginPage> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                const SizedBox(height: 4),
-                const Text(
-                  '出勤管理系統',
+                SizedBox(height: 4),
+                Text(
+                  tr('出勤管理系統'),
                   style: TextStyle(color: Colors.white70, fontSize: 16),
                 ),
-                const SizedBox(height: 36),
+                SizedBox(height: 36),
                 Row(
                   children: [
-                    roleButton('小姐登入', false),
-                    const SizedBox(width: 12),
-                    roleButton('管理員', true),
+                    roleButton(tr('小姐登入'), false),
+                    SizedBox(width: 12),
+                    roleButton(tr('管理員'), true),
                   ],
                 ),
-                const SizedBox(height: 20),
+                SizedBox(height: 20),
                 inputBox(
                   controller: accountController,
-                  hint: isAdmin ? '管理員帳號' : '手機號碼',
+                  hint: isAdmin ? tr('管理員帳號') : tr('手機號碼'),
                   icon: isAdmin ? Icons.person : Icons.phone_iphone,
                   keyboardType:
                       isAdmin ? TextInputType.text : TextInputType.phone,
                 ),
-                const SizedBox(height: 12),
+                SizedBox(height: 12),
                 inputBox(
                   controller: passwordController,
-                  hint: '密碼',
+                  hint: tr('密碼'),
                   icon: Icons.lock,
                   obscure: hidePassword,
                   suffix: IconButton(
@@ -874,7 +953,7 @@ class _LoginPageState extends State<LoginPage> {
                         setState(() => hidePassword = !hidePassword),
                   ),
                 ),
-                const SizedBox(height: 20),
+                SizedBox(height: 20),
                 SizedBox(
                   width: double.infinity,
                   height: 50,
@@ -883,10 +962,10 @@ class _LoginPageState extends State<LoginPage> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: gold,
                       foregroundColor: Colors.black,
-                      shape: const StadiumBorder(),
+                      shape: StadiumBorder(),
                     ),
-                    child: const Text(
-                      '登入',
+                    child: Text(
+                      tr('登入'),
                       style:
                           TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                     ),
@@ -896,16 +975,16 @@ class _LoginPageState extends State<LoginPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Text('還沒有帳號？',
+                      Text(tr('還沒有帳號？'),
                           style: TextStyle(color: Colors.white)),
                       TextButton(
                         onPressed: () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                              builder: (_) => const RegisterPage()),
+                              builder: (_) => RegisterPage()),
                         ),
-                        child: const Text(
-                          '註冊',
+                        child: Text(
+                          tr('註冊'),
                           style: TextStyle(
                             color: gold,
                             fontWeight: FontWeight.bold,
@@ -915,15 +994,17 @@ class _LoginPageState extends State<LoginPage> {
                       ),
                     ],
                   ),
-                const SizedBox(height: 20),
-                const Text(
-                  '測試帳號\n小姐：0911000001 ～ 0911000006\n管理員：admin\n密碼都是：123456',
+                SizedBox(height: 20),
+                Text(
+                  tr('測試帳號\n小姐：0911000001 ～ 0911000006\n管理員：admin\n密碼都是：123456'),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white38, height: 1.6),
                 ),
               ],
             ),
           ),
+        ),
+          ],
         ),
       ),
     );
@@ -935,7 +1016,7 @@ class _LoginPageState extends State<LoginPage> {
 // ===================================================
 class HostessHome extends StatefulWidget {
   final Hostess hostess;
-  const HostessHome({super.key, required this.hostess});
+  HostessHome({super.key, required this.hostess});
 
   @override
   State<HostessHome> createState() => _HostessHomeState();
@@ -960,9 +1041,9 @@ class _HostessHomeState extends State<HostessHome> {
         currentIndex: tab,
         selectedItemColor: Colors.black,
         onTap: (i) => setState(() => tab = i),
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.touch_app), label: '打卡'),
-          BottomNavigationBarItem(icon: Icon(Icons.history), label: '我的紀錄'),
+        items: [
+          BottomNavigationBarItem(icon: Icon(Icons.touch_app), label: tr('打卡')),
+          BottomNavigationBarItem(icon: Icon(Icons.history), label: tr('我的紀錄')),
         ],
       ),
     );
@@ -972,7 +1053,7 @@ class _HostessHomeState extends State<HostessHome> {
 // 打卡畫面
 class ClockPanel extends StatelessWidget {
   final Hostess hostess;
-  const ClockPanel({super.key, required this.hostess});
+  ClockPanel({super.key, required this.hostess});
 
   // 取得打卡位置（第一次會先問是否同意）
   Future<LocationPoint?> locate(BuildContext context) async {
@@ -981,7 +1062,7 @@ class ClockPanel extends StatelessWidget {
     return getCurrentLocation(context);
   }
 
-  String savedText(LocationPoint? loc) => loc == null ? '' : '（已記錄位置）';
+  String savedText(LocationPoint? loc) => loc == null ? '' : tr('（已記錄位置）');
 
   Future<void> doClockIn(BuildContext context) async {
     final loc = await locate(context);
@@ -990,7 +1071,7 @@ class ClockPanel extends StatelessWidget {
     // 有設定店家位置，而且要求必須在範圍內
     if (store.hasStoreLocation && store.requireInRange) {
       if (loc == null) {
-        toast(context, '需要定位才能上班打卡');
+        toast(context, tr('需要定位才能上班打卡'));
         return;
       }
       final d = store.distanceToStore(loc)!;
@@ -998,13 +1079,13 @@ class ClockPanel extends StatelessWidget {
         await showDialog(
           context: context,
           builder: (c) => AlertDialog(
-            title: const Text('不在店家範圍內'),
+            title: Text(tr('不在店家範圍內')),
             content: Text(
-                '你目前距離店家約 ${d.round()} 公尺，要在 ${store.radius.round()} 公尺內才能上班打卡。'),
+                tr('你目前距離店家約 {0} 公尺，要在 {1} 公尺內才能上班打卡。', [d.round(), store.radius.round()])),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(c),
-                child: const Text('知道了'),
+                child: Text(tr('知道了')),
               ),
             ],
           ),
@@ -1014,68 +1095,68 @@ class ClockPanel extends StatelessWidget {
     }
 
     store.clockIn(hostess.id, loc: loc);
-    toast(context, '上班打卡成功 ${fmtTime(DateTime.now())}${savedText(loc)}');
+    toast(context, tr('上班打卡成功 {0}{1}', [fmtTime(DateTime.now()), savedText(loc)]));
   }
 
   Future<void> doGoOut(BuildContext context) async {
     final place = await showDialog<String>(
       context: context,
-      builder: (_) => const PlaceDialog(),
+      builder: (_) => PlaceDialog(),
     );
     if (place == null || place.trim().isEmpty || !context.mounted) return;
     final loc = await locate(context);
     if (!context.mounted) return;
     store.goOut(hostess.id, place.trim(), loc: loc);
-    toast(context, '外出：${place.trim()}${savedText(loc)}');
+    toast(context, tr('外出：{0}{1}', [place.trim(), savedText(loc)]));
   }
 
   Future<void> doComeBack(BuildContext context) async {
     final loc = await locate(context);
     if (!context.mounted) return;
     store.comeBack(hostess.id, loc: loc);
-    toast(context, '已回店${savedText(loc)}');
+    toast(context, tr('已回店{0}', [savedText(loc)]));
   }
 
   Future<void> doClockOut(BuildContext context, String message) async {
-    final ok = await confirmDialog(context, '下班打卡', message);
+    final ok = await confirmDialog(context, tr('下班打卡'), message);
     if (!ok || !context.mounted) return;
     final loc = await locate(context);
     if (!context.mounted) return;
     store.clockOut(hostess.id, loc: loc);
-    toast(context, '下班打卡成功，辛苦了！${savedText(loc)}');
+    toast(context, tr('下班打卡成功，辛苦了！{0}', [savedText(loc)]));
   }
 
   List<Widget> actionButtons(BuildContext context, WorkStatus status) {
     switch (status) {
       case WorkStatus.notIn:
         return [
-          bigButton('上班打卡', Icons.login, Colors.green,
+          bigButton(tr('上班打卡'), Icons.login, Colors.green,
               () => doClockIn(context)),
           if (store.hasStoreLocation && store.requireInRange) ...[
-            const SizedBox(height: 8),
-            Text('需在店家 ${store.radius.round()} 公尺內打卡',
-                style: const TextStyle(color: Colors.grey)),
+            SizedBox(height: 8),
+            Text(tr('需在店家 {0} 公尺內打卡', [store.radius.round()]),
+                style: TextStyle(color: Colors.grey)),
           ],
         ];
       case WorkStatus.inStore:
         return [
-          bigButton('外出', Icons.directions_car, Colors.orange,
+          bigButton(tr('外出'), Icons.directions_car, Colors.orange,
               () => doGoOut(context)),
-          const SizedBox(height: 12),
-          bigButton('下班打卡', Icons.logout, Colors.red,
-              () => doClockOut(context, '確定要下班了嗎？')),
+          SizedBox(height: 12),
+          bigButton(tr('下班打卡'), Icons.logout, Colors.red,
+              () => doClockOut(context, tr('確定要下班了嗎？'))),
         ];
       case WorkStatus.out:
         return [
-          bigButton('回店', Icons.storefront, Colors.blue,
+          bigButton(tr('回店'), Icons.storefront, Colors.blue,
               () => doComeBack(context)),
-          const SizedBox(height: 12),
-          bigButton('直接下班', Icons.logout, Colors.red,
-              () => doClockOut(context, '外出中直接下班？')),
+          SizedBox(height: 12),
+          bigButton(tr('直接下班'), Icons.logout, Colors.red,
+              () => doClockOut(context, tr('外出中直接下班？'))),
         ];
       case WorkStatus.off:
         return [
-          const Text('今天已下班，辛苦了！', style: TextStyle(fontSize: 16)),
+          Text(tr('今天已下班，辛苦了！'), style: TextStyle(fontSize: 16)),
         ];
     }
   }
@@ -1087,35 +1168,35 @@ class ClockPanel extends StatelessWidget {
     final now = DateTime.now();
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       children: [
         Card(
           color: Colors.white,
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(20),
             child: Column(
               children: [
                 Text(
-                  '${hostess.name}，你好',
-                  style: const TextStyle(
+                  tr('{0}，你好', [hostess.name]),
+                  style: TextStyle(
                       fontSize: 22, fontWeight: FontWeight.bold),
                 ),
-                const SizedBox(height: 4),
-                Text('今天 ${fmtDate(now)}',
-                    style: const TextStyle(color: Colors.grey)),
-                const SizedBox(height: 16),
+                SizedBox(height: 4),
+                Text(tr('今天 {0}', [fmtDate(now)]),
+                    style: TextStyle(color: Colors.grey)),
+                SizedBox(height: 16),
                 StatusChip(status: status, large: true),
                 if (current != null) ...[
-                  const SizedBox(height: 8),
-                  Text('前往：${current.place}（${fmtTime(current.outTime)} 出發）'),
+                  SizedBox(height: 8),
+                  Text(tr('前往：{0}（{1} 出發）', [current.place, fmtTime(current.outTime)])),
                 ],
-                const SizedBox(height: 20),
+                SizedBox(height: 20),
                 ...actionButtons(context, status),
               ],
             ),
           ),
         ),
-        sectionTitle('今日紀錄'),
+        sectionTitle(tr('今日紀錄')),
         TodayTimeline(hostessId: hostess.id),
       ],
     );
@@ -1124,7 +1205,7 @@ class ClockPanel extends StatelessWidget {
 
 // 選外出地點的視窗
 class PlaceDialog extends StatefulWidget {
-  const PlaceDialog({super.key});
+  PlaceDialog({super.key});
 
   @override
   State<PlaceDialog> createState() => _PlaceDialogState();
@@ -1143,7 +1224,7 @@ class _PlaceDialogState extends State<PlaceDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('要去哪裡？'),
+      title: Text(tr('要去哪裡？')),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1163,11 +1244,11 @@ class _PlaceDialogState extends State<PlaceDialog> {
                 );
               }).toList(),
             ),
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             TextField(
               controller: otherController,
-              decoration: const InputDecoration(
-                labelText: '或輸入其他地點',
+              decoration: InputDecoration(
+                labelText: tr('或輸入其他地點'),
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -1179,14 +1260,14 @@ class _PlaceDialogState extends State<PlaceDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         TextButton(
           onPressed: () {
             final typed = otherController.text.trim();
             Navigator.pop(context, typed.isNotEmpty ? typed : selected);
           },
-          child: const Text('出發'),
+          child: Text(tr('出發')),
         ),
       ],
     );
@@ -1196,17 +1277,17 @@ class _PlaceDialogState extends State<PlaceDialog> {
 // 今日時間軸
 class TodayTimeline extends StatelessWidget {
   final String hostessId;
-  const TodayTimeline({super.key, required this.hostessId});
+  TodayTimeline({super.key, required this.hostessId});
 
   @override
   Widget build(BuildContext context) {
     final events = store.eventsOnDay(hostessId, businessDay(DateTime.now()));
     if (events.isEmpty) {
-      return const Card(
+      return Card(
         color: Colors.white,
         child: Padding(
           padding: EdgeInsets.all(16),
-          child: Text('今天還沒有紀錄', style: TextStyle(color: Colors.grey)),
+          child: Text(tr('今天還沒有紀錄'), style: TextStyle(color: Colors.grey)),
         ),
       );
     }
@@ -1218,17 +1299,17 @@ class TodayTimeline extends StatelessWidget {
           return ListTile(
             dense: true,
             leading: Icon(e.icon, color: e.color),
-            title: Text(e.label, style: const TextStyle(fontSize: 15)),
+            title: Text(e.label, style: TextStyle(fontSize: 15)),
             subtitle: Text(
-              loc == null ? '沒有定位' : '📍 ${locationText(loc)}（點我看地圖）',
+              loc == null ? tr('沒有定位') : tr('📍 {0}（點我看地圖）', [locationText(loc)]),
               style: TextStyle(
-                color: isOutOfRange(loc) && e.label == '上班打卡'
+                color: isOutOfRange(loc) && e.label == tr('上班打卡')
                     ? Colors.red
                     : Colors.grey,
               ),
             ),
             trailing: Text(fmtTime(e.time),
-                style: const TextStyle(fontSize: 15)),
+                style: TextStyle(fontSize: 15)),
             onTap: loc == null ? null : () => openMap(loc.lat, loc.lng),
           );
         }).toList(),
@@ -1241,7 +1322,7 @@ class TodayTimeline extends StatelessWidget {
 class RecordsView extends StatelessWidget {
   final Hostess hostess;
   final List<Widget> header; // 放在最上面的額外內容（管理員頁用）
-  const RecordsView({super.key, required this.hostess, this.header = const []});
+  RecordsView({super.key, required this.hostess, this.header = const []});
 
   @override
   Widget build(BuildContext context) {
@@ -1263,36 +1344,36 @@ class RecordsView extends StatelessWidget {
         .length;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       children: [
         ...header,
-        Text('${today.month} 月統計',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        Text(tr('{0} 月統計', [today.month]),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        SizedBox(height: 8),
         Row(
           children: [
-            statBox('出勤', '${atts.length} 天'),
-            const SizedBox(width: 12),
-            statBox('外出', '$dispatchCount 次', color: Colors.orange),
+            statBox(tr('出勤'), tr('{0} 天', [atts.length])),
+            SizedBox(width: 12),
+            statBox(tr('外出'), tr('{0} 次', [dispatchCount]), color: Colors.orange),
           ],
         ),
-        sectionTitle('出勤明細'),
+        sectionTitle(tr('出勤明細')),
         if (atts.isEmpty)
-          const Text('這個月還沒有出勤紀錄', style: TextStyle(color: Colors.grey)),
+          Text(tr('這個月還沒有出勤紀錄'), style: TextStyle(color: Colors.grey)),
         ...atts.map((a) {
           final day = businessDay(a.clockIn);
           final ds = store.dispatchesOnDay(hostess.id, day);
           final timeText =
-              '${fmtTime(a.clockIn)} ～ ${a.clockOut == null ? '上班中' : fmtTime(a.clockOut!)}';
+              '${fmtTime(a.clockIn)} ～ ${a.clockOut == null ? tr('上班中') : fmtTime(a.clockOut!)}';
           final outText = ds.isEmpty
-              ? '沒有外出'
-              : '外出 ${ds.length} 次：${ds.map((d) => d.place).join('、')}';
+              ? tr('沒有外出')
+              : tr('外出 {0} 次：{1}', [ds.length, ds.map((d) => d.place).join('、')]);
           return Card(
             color: Colors.white,
-            margin: const EdgeInsets.only(bottom: 8),
+            margin: EdgeInsets.only(bottom: 8),
             child: ListTile(
               title: Text(fmtDate(day),
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
+                  style: TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text('$timeText\n$outText'),
               isThreeLine: true,
             ),
@@ -1307,7 +1388,7 @@ class RecordsView extends StatelessWidget {
 // 管理員端
 // ===================================================
 class AdminHome extends StatefulWidget {
-  const AdminHome({super.key});
+  AdminHome({super.key});
 
   @override
   State<AdminHome> createState() => _AdminHomeState();
@@ -1325,23 +1406,23 @@ class _AdminHomeState extends State<AdminHome> {
         final pending = store.pendingHostesses.length;
         Widget body;
         if (tab == 0) {
-          body = const AdminTodayView();
+          body = AdminTodayView();
         } else if (tab == 1) {
-          body = const AdminStatsView();
+          body = AdminStatsView();
         } else {
-          body = const RosterView();
+          body = RosterView();
         }
         return Scaffold(
           backgroundColor: pageBg,
-          appBar: blackBar('$appName 管理', actions: [
+          appBar: blackBar(tr('{0} 管理', [appName]), actions: [
             IconButton(
               icon: Icon(store.hasStoreLocation
                   ? Icons.location_on
                   : Icons.location_off),
-              tooltip: '店家位置設定',
+              tooltip: tr('店家位置設定'),
               onPressed: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const StoreSettingsPage()),
+                MaterialPageRoute(builder: (_) => StoreSettingsPage()),
               ),
             ),
             logoutButton(context),
@@ -1352,7 +1433,7 @@ class _AdminHomeState extends State<AdminHome> {
                   backgroundColor: gold,
                   foregroundColor: Colors.black,
                   onPressed: () => editHostessDialog(context, null),
-                  child: const Icon(Icons.person_add),
+                  child: Icon(Icons.person_add),
                 )
               : null,
           bottomNavigationBar: BottomNavigationBar(
@@ -1360,17 +1441,17 @@ class _AdminHomeState extends State<AdminHome> {
             selectedItemColor: Colors.black,
             onTap: (i) => setState(() => tab = i),
             items: [
-              const BottomNavigationBarItem(
-                  icon: Icon(Icons.today), label: '今日'),
-              const BottomNavigationBarItem(
-                  icon: Icon(Icons.bar_chart), label: '統計'),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.today), label: tr('今日')),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.bar_chart), label: tr('統計')),
               BottomNavigationBarItem(
                 icon: Badge(
                   isLabelVisible: pending > 0,
                   label: Text('$pending'),
-                  child: const Icon(Icons.people),
+                  child: Icon(Icons.people),
                 ),
-                label: '名單',
+                label: tr('名單'),
               ),
             ],
           ),
@@ -1382,7 +1463,7 @@ class _AdminHomeState extends State<AdminHome> {
 
 // 今日總覽
 class AdminTodayView extends StatelessWidget {
-  const AdminTodayView({super.key});
+  AdminTodayView({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -1399,34 +1480,34 @@ class AdminTodayView extends StatelessWidget {
         statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       children: [
-        Text('今日 ${fmtDate(today)}',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        Text(tr('今日 {0}', [fmtDate(today)]),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        SizedBox(height: 8),
         Row(
           children: [
-            statBox('今日上班', '$cameToday 人', color: gold),
-            const SizedBox(width: 8),
-            statBox('在店', '${count(WorkStatus.inStore)} 人',
+            statBox(tr('今日上班'), tr('{0} 人', [cameToday]), color: gold),
+            SizedBox(width: 8),
+            statBox(tr('在店'), tr('{0} 人', [count(WorkStatus.inStore)]),
                 color: Colors.green),
-            const SizedBox(width: 8),
-            statBox('外出中', '${count(WorkStatus.out)} 人',
+            SizedBox(width: 8),
+            statBox(tr('外出中'), tr('{0} 人', [count(WorkStatus.out)]),
                 color: Colors.orange),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: 8),
         Row(
           children: [
-            statBox('已下班', '${count(WorkStatus.off)} 人',
+            statBox(tr('已下班'), tr('{0} 人', [count(WorkStatus.off)]),
                 color: Colors.blueGrey),
-            const SizedBox(width: 8),
-            statBox('未到', '${count(WorkStatus.notIn)} 人', color: Colors.grey),
-            const SizedBox(width: 8),
-            statBox('今日外出', '$todayDispatches 次'),
+            SizedBox(width: 8),
+            statBox(tr('未到'), tr('{0} 人', [count(WorkStatus.notIn)]), color: Colors.grey),
+            SizedBox(width: 8),
+            statBox(tr('今日外出'), tr('{0} 次', [todayDispatches])),
           ],
         ),
-        sectionTitle('每個人目前狀態'),
+        sectionTitle(tr('每個人目前狀態')),
         ...sorted.map((h) {
           final status = statuses[h.id]!;
           final att = store.todayAttendance(h.id);
@@ -1435,24 +1516,22 @@ class AdminTodayView extends StatelessWidget {
           String detail;
           switch (status) {
             case WorkStatus.notIn:
-              detail = '尚未打卡';
+              detail = tr('尚未打卡');
               break;
             case WorkStatus.inStore:
-              detail = '上班 ${fmtTime(att!.clockIn)}・外出 $n 次'
-                  '${isOutOfRange(att.inLoc) ? '\n⚠ 上班打卡不在店家範圍' : ''}';
+              detail = tr('上班 {0}・外出 {1} 次{2}', [fmtTime(att!.clockIn), n, isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : '']);
               break;
             case WorkStatus.out:
-              detail = '外出中：${cur!.place}（${fmtTime(cur.outTime)} 出發）';
+              detail = tr('外出中：{0}（{1} 出發）', [cur!.place, fmtTime(cur.outTime)]);
               break;
             case WorkStatus.off:
               detail =
-                  '${fmtTime(att!.clockIn)} ～ ${fmtTime(att.clockOut!)}・外出 $n 次'
-                  '${isOutOfRange(att.inLoc) ? '\n⚠ 上班打卡不在店家範圍' : ''}';
+                  tr('{0} ～ {1}・外出 {2} 次{3}', [fmtTime(att!.clockIn), fmtTime(att.clockOut!), n, isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : '']);
               break;
           }
           return Card(
             color: Colors.white,
-            margin: const EdgeInsets.only(bottom: 8),
+            margin: EdgeInsets.only(bottom: 8),
             child: ListTile(
               leading: CircleAvatar(
                 backgroundColor: status.color,
@@ -1477,7 +1556,7 @@ class AdminTodayView extends StatelessWidget {
 // 管理員點進某位小姐看紀錄
 class HostessDetailPage extends StatelessWidget {
   final Hostess hostess;
-  const HostessDetailPage({super.key, required this.hostess});
+  HostessDetailPage({super.key, required this.hostess});
 
   @override
   Widget build(BuildContext context) {
@@ -1489,11 +1568,11 @@ class HostessDetailPage extends StatelessWidget {
         builder: (context, _) => RecordsView(
           hostess: hostess,
           header: [
-            Text('手機：${hostess.phone}',
-                style: const TextStyle(color: Colors.grey)),
-            sectionTitle('今日紀錄'),
+            Text(tr('手機：{0}', [hostess.phone]),
+                style: TextStyle(color: Colors.grey)),
+            sectionTitle(tr('今日紀錄')),
             TodayTimeline(hostessId: hostess.id),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
           ],
         ),
       ),
@@ -1503,7 +1582,7 @@ class HostessDetailPage extends StatelessWidget {
 
 // 統計
 class AdminStatsView extends StatefulWidget {
-  const AdminStatsView({super.key});
+  AdminStatsView({super.key});
 
   @override
   State<AdminStatsView> createState() => _AdminStatsViewState();
@@ -1567,39 +1646,39 @@ class _AdminStatsViewState extends State<AdminStatsView> {
       ..sort((a, b) => b.value.compareTo(a.value));
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       children: [
         Wrap(
           spacing: 8,
           children: ['近 7 天', '本月', '上月'].map((p) {
             return ChoiceChip(
-              label: Text(p),
+              label: Text(tr(p)),
               selected: period == p,
               onSelected: (_) => setState(() => period = p),
             );
           }).toList(),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         Row(
           children: [
-            statBox('出勤人次', '${atts.length}', color: gold),
-            const SizedBox(width: 8),
-            statBox('平均每天', average.toStringAsFixed(1)),
-            const SizedBox(width: 8),
-            statBox('外出次數', '${ds.length}', color: Colors.orange),
+            statBox(tr('出勤人次'), '${atts.length}', color: gold),
+            SizedBox(width: 8),
+            statBox(tr('平均每天'), average.toStringAsFixed(1)),
+            SizedBox(width: 8),
+            statBox(tr('外出次數'), '${ds.length}', color: Colors.orange),
           ],
         ),
 
-        sectionTitle('每日上班人數'),
+        sectionTitle(tr('每日上班人數')),
         Card(
           color: Colors.white,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(12),
             child: Column(
               children: days.map((d) {
                 final n = dailyCount[d]!;
                 return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  padding: EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     children: [
                       SizedBox(width: 82, child: Text(fmtDate(d))),
@@ -1613,7 +1692,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                       ),
                       SizedBox(
                         width: 44,
-                        child: Text('$n 人', textAlign: TextAlign.right),
+                        child: Text(tr('{0} 人', [n]), textAlign: TextAlign.right),
                       ),
                     ],
                   ),
@@ -1623,31 +1702,31 @@ class _AdminStatsViewState extends State<AdminStatsView> {
           ),
         ),
 
-        sectionTitle('個人統計'),
+        sectionTitle(tr('個人統計')),
         Card(
           color: Colors.white,
           child: Column(
             children: [
-              const ListTile(
+              ListTile(
                 dense: true,
-                title: Text('名字', style: TextStyle(color: Colors.grey)),
+                title: Text(tr('名字'), style: TextStyle(color: Colors.grey)),
                 trailing: SizedBox(
                   width: 140,
                   child: Row(
                     children: [
                       Expanded(
-                          child: Text('出勤',
+                          child: Text(tr('出勤'),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.grey))),
                       Expanded(
-                          child: Text('外出',
+                          child: Text(tr('外出'),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.grey))),
                     ],
                   ),
                 ),
               ),
-              const Divider(height: 1),
+              Divider(height: 1),
               ...personal.map((p) => ListTile(
                     title: Text(p.name),
                     trailing: SizedBox(
@@ -1655,10 +1734,10 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                       child: Row(
                         children: [
                           Expanded(
-                              child: Text('${p.days} 天',
+                              child: Text(tr('{0} 天', [p.days]),
                                   textAlign: TextAlign.center)),
                           Expanded(
-                              child: Text('${p.outs} 次',
+                              child: Text(tr('{0} 次', [p.outs]),
                                   textAlign: TextAlign.center)),
                         ],
                       ),
@@ -1668,27 +1747,27 @@ class _AdminStatsViewState extends State<AdminStatsView> {
           ),
         ),
 
-        sectionTitle('外出地點'),
+        sectionTitle(tr('外出地點')),
         Card(
           color: Colors.white,
           child: places.isEmpty
-              ? const Padding(
+              ? Padding(
                   padding: EdgeInsets.all(16),
-                  child: Text('沒有外出紀錄', style: TextStyle(color: Colors.grey)),
+                  child: Text(tr('沒有外出紀錄'), style: TextStyle(color: Colors.grey)),
                 )
               : Column(
                   children: places
                       .map((e) => ListTile(
-                            leading: const Icon(Icons.place,
+                            leading: Icon(Icons.place,
                                 color: Colors.orange),
                             title: Text(e.key),
-                            trailing: Text('${e.value} 次',
-                                style: const TextStyle(fontSize: 16)),
+                            trailing: Text(tr('{0} 次', [e.value]),
+                                style: TextStyle(fontSize: 16)),
                           ))
                       .toList(),
                 ),
         ),
-        const SizedBox(height: 24),
+        SizedBox(height: 24),
       ],
     );
   }
@@ -1696,7 +1775,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
 
 // 名單管理
 class RosterView extends StatelessWidget {
-  const RosterView({super.key});
+  RosterView({super.key});
 
   Widget avatar(Hostess h, Color color) {
     return CircleAvatar(
@@ -1712,19 +1791,19 @@ class RosterView extends StatelessWidget {
     final approved = store.approvedHostesses;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 88),
       children: [
         // ---------- 待審核 ----------
         if (pending.isNotEmpty) ...[
-          Text('新註冊待審核（${pending.length}）',
-              style: const TextStyle(
+          Text(tr('新註冊待審核（{0}）', [pending.length]),
+              style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
                   color: Colors.red)),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           ...pending.map((h) => Card(
                 color: Colors.orange.shade50,
-                margin: const EdgeInsets.only(bottom: 8),
+                margin: EdgeInsets.only(bottom: 8),
                 child: ListTile(
                   leading: avatar(h, Colors.orange.shade200),
                   title: Text(h.name),
@@ -1735,40 +1814,40 @@ class RosterView extends StatelessWidget {
                       TextButton(
                         onPressed: () async {
                           final ok = await confirmDialog(
-                              context, '拒絕', '確定拒絕「${h.name}」的註冊？');
+                              context, tr('拒絕'), tr('確定拒絕「{0}」的註冊？', [h.name]));
                           if (ok) store.removeHostess(h);
                         },
-                        child: const Text('拒絕',
+                        child: Text(tr('拒絕'),
                             style: TextStyle(color: Colors.red)),
                       ),
                       ElevatedButton(
                         onPressed: () {
                           store.approveHostess(h);
-                          toast(context, '已核准「${h.name}」');
+                          toast(context, tr('已核准「{0}」', [h.name]));
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.green,
                           foregroundColor: Colors.white,
                         ),
-                        child: const Text('核准'),
+                        child: Text(tr('核准')),
                       ),
                     ],
                   ),
                 ),
               )),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
         ],
 
         // ---------- 已核准 ----------
-        Text('名單（共 ${approved.length} 人）',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        Text(tr('名單（共 {0} 人）', [approved.length]),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        SizedBox(height: 8),
         if (approved.isEmpty)
-          const Text('還沒有人，按右下角＋新增',
+          Text(tr('還沒有人，按右下角＋新增'),
               style: TextStyle(color: Colors.grey)),
         ...approved.map((h) => Card(
               color: Colors.white,
-              margin: const EdgeInsets.only(bottom: 8),
+              margin: EdgeInsets.only(bottom: 8),
               child: ListTile(
                 leading: avatar(h, gold),
                 title: Text(h.name),
@@ -1777,14 +1856,14 @@ class RosterView extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: const Icon(Icons.edit),
+                      icon: Icon(Icons.edit),
                       onPressed: () => editHostessDialog(context, h),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.delete, color: Colors.red),
+                      icon: Icon(Icons.delete, color: Colors.red),
                       onPressed: () async {
                         final ok = await confirmDialog(
-                            context, '刪除', '確定要刪除「${h.name}」嗎？\n（過去的紀錄會保留）');
+                            context, tr('刪除'), tr('確定要刪除「{0}」嗎？\n（過去的紀錄會保留）', [h.name]));
                         if (ok) store.removeHostess(h);
                       },
                     ),
@@ -1808,33 +1887,33 @@ Future<void> editHostessDialog(BuildContext context, Hostess? h) async {
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setDialogState) => AlertDialog(
-        title: Text(h == null ? '新增小姐' : '編輯資料'),
+        title: Text(h == null ? tr('新增小姐') : tr('編輯資料')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(labelText: '名字／代號'),
+                decoration: InputDecoration(labelText: tr('名字／代號')),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               TextField(
                 controller: phoneController,
                 keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: '手機號碼（登入用）'),
+                decoration: InputDecoration(labelText: tr('手機號碼（登入用）')),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               TextField(
                 controller: passwordController,
                 decoration: InputDecoration(
-                  labelText: h == null ? '密碼（至少 6 碼）' : '新密碼（不改請留空）',
+                  labelText: h == null ? tr('密碼（至少 6 碼）') : tr('新密碼（不改請留空）'),
                 ),
               ),
               if (error != null)
                 Padding(
-                  padding: const EdgeInsets.only(top: 12),
+                  padding: EdgeInsets.only(top: 12),
                   child:
-                      Text(error!, style: const TextStyle(color: Colors.red)),
+                      Text(error!, style: TextStyle(color: Colors.red)),
                 ),
             ],
           ),
@@ -1842,7 +1921,7 @@ Future<void> editHostessDialog(BuildContext context, Hostess? h) async {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           TextButton(
             onPressed: () {
@@ -1851,18 +1930,18 @@ Future<void> editHostessDialog(BuildContext context, Hostess? h) async {
               final password = passwordController.text;
               String? e;
               if (name.isEmpty) {
-                e = '請輸入名字';
+                e = tr('請輸入名字');
               } else if (!RegExp(r'^09\d{8}$').hasMatch(phone)) {
-                e = '手機號碼格式錯誤（09 開頭，共 10 碼）';
+                e = tr('手機號碼格式錯誤（09 開頭，共 10 碼）');
               } else if (h == null && password.length < 6) {
-                e = '密碼至少 6 碼';
+                e = tr('密碼至少 6 碼');
               } else if (h != null &&
                   password.isNotEmpty &&
                   password.length < 6) {
-                e = '新密碼至少 6 碼';
+                e = tr('新密碼至少 6 碼');
               } else {
                 final other = store.findByPhone(phone);
-                if (other != null && other != h) e = '這個手機號碼已經有人用了';
+                if (other != null && other != h) e = tr('這個手機號碼已經有人用了');
               }
               if (e != null) {
                 setDialogState(() => error = e);
@@ -1875,7 +1954,7 @@ Future<void> editHostessDialog(BuildContext context, Hostess? h) async {
               }
               Navigator.pop(dialogContext);
             },
-            child: const Text('儲存'),
+            child: Text(tr('儲存')),
           ),
         ],
       ),
@@ -1887,7 +1966,7 @@ Future<void> editHostessDialog(BuildContext context, Hostess? h) async {
 // 註冊頁（小姐自己註冊，管理員核准後才能登入）
 // ===================================================
 class RegisterPage extends StatefulWidget {
-  const RegisterPage({super.key});
+  RegisterPage({super.key});
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -1915,23 +1994,23 @@ class _RegisterPageState extends State<RegisterPage> {
     final password = passwordController.text;
 
     if (name.isEmpty || phone.isEmpty || password.isEmpty) {
-      toast(context, '請填寫所有欄位');
+      toast(context, tr('請填寫所有欄位'));
       return;
     }
     if (!RegExp(r'^09\d{8}$').hasMatch(phone)) {
-      toast(context, '手機號碼格式錯誤（09 開頭，共 10 碼）');
+      toast(context, tr('手機號碼格式錯誤（09 開頭，共 10 碼）'));
       return;
     }
     if (password.length < 6) {
-      toast(context, '密碼至少 6 碼');
+      toast(context, tr('密碼至少 6 碼'));
       return;
     }
     if (password != confirmController.text) {
-      toast(context, '兩次輸入的密碼不一樣');
+      toast(context, tr('兩次輸入的密碼不一樣'));
       return;
     }
     if (store.findByPhone(phone) != null) {
-      toast(context, '這個手機號碼已經註冊過了');
+      toast(context, tr('這個手機號碼已經註冊過了'));
       return;
     }
 
@@ -1940,12 +2019,12 @@ class _RegisterPageState extends State<RegisterPage> {
     await showDialog(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('註冊成功'),
-        content: const Text('已送出申請，管理員核准後就可以用手機號碼登入。'),
+        title: Text(tr('註冊成功')),
+        content: Text(tr('已送出申請，管理員核准後就可以用手機號碼登入。')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c),
-            child: const Text('知道了'),
+            child: Text(tr('知道了')),
           ),
         ],
       ),
@@ -1956,17 +2035,17 @@ class _RegisterPageState extends State<RegisterPage> {
   Widget field(String label, TextEditingController controller,
       {bool obscure = false, TextInputType keyboardType = TextInputType.text}) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           TextField(
             controller: controller,
             obscureText: obscure,
             keyboardType: keyboardType,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               border: OutlineInputBorder(),
               isDense: true,
               filled: true,
@@ -1982,25 +2061,25 @@ class _RegisterPageState extends State<RegisterPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: pageBg,
-      appBar: blackBar('註冊帳號'),
+      appBar: blackBar(tr('註冊帳號')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(16),
         children: [
-          field('*名字／代號', nameController),
-          field('*手機號碼（之後用來登入）', phoneController,
+          field(tr('*名字／代號'), nameController),
+          field(tr('*手機號碼（之後用來登入）'), phoneController,
               keyboardType: TextInputType.phone),
-          field('*密碼（至少 6 碼）', passwordController, obscure: hidePassword),
-          field('*再輸入一次密碼', confirmController, obscure: hidePassword),
+          field(tr('*密碼（至少 6 碼）'), passwordController, obscure: hidePassword),
+          field(tr('*再輸入一次密碼'), confirmController, obscure: hidePassword),
           Row(
             children: [
               Checkbox(
                 value: !hidePassword,
                 onChanged: (v) => setState(() => hidePassword = !(v ?? false)),
               ),
-              const Text('顯示密碼'),
+              Text(tr('顯示密碼')),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             height: 48,
@@ -2013,13 +2092,13 @@ class _RegisterPageState extends State<RegisterPage> {
                   borderRadius: BorderRadius.circular(6),
                 ),
               ),
-              child: const Text('送出註冊',
+              child: Text(tr('送出註冊'),
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             ),
           ),
-          const SizedBox(height: 12),
-          const Text(
-            '送出後需要管理員核准，核准後才能登入打卡。',
+          SizedBox(height: 12),
+          Text(
+            tr('送出後需要管理員核准，核准後才能登入打卡。'),
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey),
           ),
@@ -2033,7 +2112,7 @@ class _RegisterPageState extends State<RegisterPage> {
 // 店家位置設定（管理員）
 // ===================================================
 class StoreSettingsPage extends StatefulWidget {
-  const StoreSettingsPage({super.key});
+  StoreSettingsPage({super.key});
 
   @override
   State<StoreSettingsPage> createState() => _StoreSettingsPageState();
@@ -2063,8 +2142,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     setState(() {
       latController.text = loc.lat.toStringAsFixed(6);
       lngController.text = loc.lng.toStringAsFixed(6);
-      accuracyNote = '本次定位誤差約 ${loc.accuracy.round()} 公尺'
-          '${loc.accuracy > 50 ? '，建議到窗邊或門口再定位一次' : ''}';
+      accuracyNote = tr('本次定位誤差約 {0} 公尺{1}', [loc.accuracy.round(), loc.accuracy > 50 ? tr('，建議到窗邊或門口再定位一次') : '']);
     });
   }
 
@@ -2074,7 +2152,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     final radius = double.tryParse(radiusController.text.trim());
 
     if (radius == null || radius < 10 || radius > 5000) {
-      toast(context, '範圍請輸入 10 ～ 5000 公尺');
+      toast(context, tr('範圍請輸入 10 ～ 5000 公尺'));
       return;
     }
 
@@ -2084,13 +2162,13 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
       lat = double.tryParse(latText);
       lng = double.tryParse(lngText);
       if (lat == null || lng == null || lat.abs() > 90 || lng.abs() > 180) {
-        toast(context, '座標格式錯誤');
+        toast(context, tr('座標格式錯誤'));
         return;
       }
     }
 
     store.setStoreSettings(lat, lng, radius, requireInRange);
-    toast(context, lat == null ? '已儲存（未設定店家位置）' : '店家位置已儲存');
+    toast(context, lat == null ? tr('已儲存（未設定店家位置）') : tr('店家位置已儲存'));
     Navigator.pop(context);
   }
 
@@ -2109,57 +2187,57 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 
     return Scaffold(
       backgroundColor: pageBg,
-      appBar: blackBar('店家位置設定'),
+      appBar: blackBar(tr('店家位置設定')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(16),
         children: [
           Card(
             color: Colors.white,
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('方法一：站在店裡，用手機定位',
+                  Text(tr('方法一：站在店裡，用手機定位'),
                       style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  bigButton('用我現在的位置', Icons.my_location, gold,
+                  SizedBox(height: 8),
+                  bigButton(tr('用我現在的位置'), Icons.my_location, gold,
                       useCurrentLocation),
                   if (accuracyNote != null) ...[
-                    const SizedBox(height: 8),
+                    SizedBox(height: 8),
                     Text(accuracyNote!,
-                        style: const TextStyle(color: Colors.grey)),
+                        style: TextStyle(color: Colors.grey)),
                   ],
-                  const SizedBox(height: 20),
-                  const Text('方法二：手動輸入座標',
+                  SizedBox(height: 20),
+                  Text(tr('方法二：手動輸入座標'),
                       style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  const Text('在 Google 地圖長按店家位置，上方會出現座標，複製貼上即可。',
+                  SizedBox(height: 4),
+                  Text(tr('在 Google 地圖長按店家位置，上方會出現座標，複製貼上即可。'),
                       style: TextStyle(color: Colors.grey)),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
                         child: TextField(
                           controller: latController,
-                          keyboardType: const TextInputType.numberWithOptions(
+                          keyboardType: TextInputType.numberWithOptions(
                               decimal: true, signed: true),
-                          decoration: const InputDecoration(
-                            labelText: '緯度（例如 25.033）',
+                          decoration: InputDecoration(
+                            labelText: tr('緯度（例如 25.033）'),
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
                           onChanged: (_) => setState(() {}),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Expanded(
                         child: TextField(
                           controller: lngController,
-                          keyboardType: const TextInputType.numberWithOptions(
+                          keyboardType: TextInputType.numberWithOptions(
                               decimal: true, signed: true),
-                          decoration: const InputDecoration(
-                            labelText: '經度（例如 121.565）',
+                          decoration: InputDecoration(
+                            labelText: tr('經度（例如 121.565）'),
                             border: OutlineInputBorder(),
                             isDense: true,
                           ),
@@ -2168,19 +2246,19 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   Row(
                     children: [
                       if (lat != null && lng != null)
                         TextButton.icon(
                           onPressed: () => openMap(lat, lng),
-                          icon: const Icon(Icons.map),
-                          label: const Text('在地圖確認'),
+                          icon: Icon(Icons.map),
+                          label: Text(tr('在地圖確認')),
                         ),
-                      const Spacer(),
+                      Spacer(),
                       TextButton(
                         onPressed: clearLocation,
-                        child: const Text('清除位置',
+                        child: Text(tr('清除位置'),
                             style: TextStyle(color: Colors.red)),
                       ),
                     ],
@@ -2189,31 +2267,31 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Card(
             color: Colors.white,
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('打卡規則',
+                  Text(tr('打卡規則'),
                       style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
+                  SizedBox(height: 12),
                   TextField(
                     controller: radiusController,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: '允許範圍（公尺）',
-                      helperText: '建議 100～200，室內 GPS 常有幾十公尺誤差',
+                    decoration: InputDecoration(
+                      labelText: tr('允許範圍（公尺）'),
+                      helperText: tr('建議 100～200，室內 GPS 常有幾十公尺誤差'),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('上班打卡必須在範圍內'),
-                    subtitle: const Text('關閉的話，只記錄位置、不擋打卡'),
+                    title: Text(tr('上班打卡必須在範圍內')),
+                    subtitle: Text(tr('關閉的話，只記錄位置、不擋打卡')),
                     value: requireInRange,
                     onChanged: (v) => setState(() => requireInRange = v),
                   ),
@@ -2221,7 +2299,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
               ),
             ),
           ),
-          const SizedBox(height: 20),
+          SizedBox(height: 20),
           SizedBox(
             width: double.infinity,
             height: 48,
@@ -2231,7 +2309,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                 backgroundColor: Colors.black,
                 foregroundColor: gold,
               ),
-              child: const Text('儲存設定',
+              child: Text(tr('儲存設定'),
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             ),
           ),
@@ -2241,3 +2319,319 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
   }
 }
 
+// ===================================================
+// 泰文翻譯表（左邊中文，右邊泰文）
+// 要改泰文翻譯就改這裡，左邊的中文不要動
+// ===================================================
+const Map<String, String> thaiText = {
+  '取消':
+      'ยกเลิก',
+  '確定':
+      'ตกลง',
+  '登出':
+      'ออกจากระบบ',
+  '確定要登出嗎？':
+      'ต้องการออกจากระบบใช่ไหม？',
+  '未到':
+      'ยังไม่มา',
+  '在店':
+      'อยู่ร้าน',
+  '外出中':
+      'ออกนอกร้าน',
+  '已下班':
+      'เลิกงานแล้ว',
+  '上班打卡':
+      'ลงเวลาเข้างาน',
+  '下班打卡':
+      'ลงเวลาเลิกงาน',
+  '外出：{0}':
+      'ออกนอกร้าน：{0}',
+  '回店':
+      'กลับร้าน',
+  '（已刪除）':
+      '（ถูกลบแล้ว）',
+  '定位中，請稍候…':
+      'กำลังหาตำแหน่ง กรุณารอสักครู่…',
+  '沒有定位權限，請到手機設定允許使用位置':
+      'ไม่ได้รับสิทธิ์ใช้ตำแหน่ง กรุณาไปที่การตั้งค่าโทรศัพท์และอนุญาตการใช้ตำแหน่ง',
+  '定位失敗：請確認手機定位已開啟，並允許 Safari 使用位置':
+      'หาตำแหน่งไม่สำเร็จ：กรุณาเปิดบริการตำแหน่งในโทรศัพท์ และอนุญาตให้ Safari ใช้ตำแหน่ง',
+  '沒有定位':
+      'ไม่มีตำแหน่ง',
+  '已記錄位置':
+      'บันทึกตำแหน่งแล้ว',
+  '距離店家 {0} 公尺':
+      'ห่างจากร้าน {0} เมตร',
+  '（訊號弱，誤差約 {0} 公尺）':
+      '（สัญญาณอ่อน คลาดเคลื่อนประมาณ {0} เมตร）',
+  '打卡定位說明':
+      'คำอธิบายการบันทึกตำแหน่ง',
+  '按打卡按鈕（上班、外出、回店、下班）時，會記錄你當下的位置。\n\n・只在按下打卡的那一刻記錄，不會持續追蹤\n・用途：確認出勤\n・管理員可以查看你的打卡位置\n\n按「同意」後，手機會詢問是否允許使用位置，請按「允許」。':
+      'เมื่อกดปุ่มลงเวลา（เข้างาน ออกนอกร้าน กลับร้าน เลิกงาน）ระบบจะบันทึกตำแหน่งของคุณในขณะนั้น\n\n・บันทึกเฉพาะตอนที่กดปุ่มเท่านั้น ไม่ได้ติดตามตลอดเวลา\n・วัตถุประสงค์：ยืนยันการมาทำงาน\n・ผู้ดูแลสามารถดูตำแหน่งที่คุณลงเวลาได้\n\nหลังจากกด「ยินยอม」โทรศัพท์จะถามว่าอนุญาตให้ใช้ตำแหน่งหรือไม่ กรุณากด「อนุญาต」',
+  '不同意':
+      'ไม่ยินยอม',
+  '同意':
+      'ยินยอม',
+  '請輸入帳號和密碼':
+      'กรุณากรอกบัญชีและรหัสผ่าน',
+  '密碼至少 6 碼':
+      'รหัสผ่านอย่างน้อย 6 ตัว',
+  '管理員帳號或密碼錯誤':
+      'บัญชีหรือรหัสผ่านผู้ดูแลไม่ถูกต้อง',
+  '查無此手機號碼，請先註冊':
+      'ไม่พบเบอร์โทรนี้ กรุณาสมัครสมาชิกก่อน',
+  '密碼錯誤':
+      'รหัสผ่านไม่ถูกต้อง',
+  '帳號審核中，請等管理員核准':
+      'บัญชีอยู่ระหว่างตรวจสอบ กรุณารอผู้ดูแลอนุมัติ',
+  '出勤管理系統':
+      'ระบบบันทึกเวลาทำงาน',
+  '小姐登入':
+      'เข้าสู่ระบบพนักงาน',
+  '管理員':
+      'ผู้ดูแล',
+  '管理員帳號':
+      'บัญชีผู้ดูแล',
+  '手機號碼':
+      'เบอร์โทรศัพท์',
+  '密碼':
+      'รหัสผ่าน',
+  '登入':
+      'เข้าสู่ระบบ',
+  '還沒有帳號？':
+      'ยังไม่มีบัญชี？',
+  '註冊':
+      'สมัครสมาชิก',
+  '測試帳號\n小姐：0911000001 ～ 0911000006\n管理員：admin\n密碼都是：123456':
+      'บัญชีทดสอบ\nพนักงาน：0911000001 ～ 0911000006\nผู้ดูแล：admin\nรหัสผ่านทั้งหมด：123456',
+  '打卡':
+      'ลงเวลา',
+  '我的紀錄':
+      'ประวัติของฉัน',
+  '（已記錄位置）':
+      '（บันทึกตำแหน่งแล้ว）',
+  '需要定位才能上班打卡':
+      'ต้องใช้ตำแหน่งจึงจะลงเวลาเข้างานได้',
+  '不在店家範圍內':
+      'ไม่ได้อยู่ในบริเวณร้าน',
+  '你目前距離店家約 {0} 公尺，要在 {1} 公尺內才能上班打卡。':
+      'ตอนนี้คุณอยู่ห่างจากร้านประมาณ {0} เมตร ต้องอยู่ในระยะ {1} เมตรจึงจะลงเวลาเข้างานได้',
+  '知道了':
+      'รับทราบ',
+  '上班打卡成功 {0}{1}':
+      'ลงเวลาเข้างานสำเร็จ {0}{1}',
+  '外出：{0}{1}':
+      'ออกนอกร้าน：{0}{1}',
+  '已回店{0}':
+      'กลับร้านแล้ว{0}',
+  '下班打卡成功，辛苦了！{0}':
+      'ลงเวลาเลิกงานสำเร็จ ขอบคุณที่ทำงานหนักนะ！{0}',
+  '需在店家 {0} 公尺內打卡':
+      'ต้องอยู่ในระยะ {0} เมตรจากร้านจึงจะลงเวลาได้',
+  '外出':
+      'ออกนอกร้าน',
+  '確定要下班了嗎？':
+      'ต้องการเลิกงานใช่ไหม？',
+  '直接下班':
+      'เลิกงานเลย',
+  '外出中直接下班？':
+      'เลิกงานเลยระหว่างออกนอกร้าน？',
+  '今天已下班，辛苦了！':
+      'วันนี้เลิกงานแล้ว ขอบคุณที่ทำงานหนักนะ！',
+  '{0}，你好':
+      'สวัสดี {0}',
+  '今天 {0}':
+      'วันนี้ {0}',
+  '前往：{0}（{1} 出發）':
+      'ไปที่：{0}（ออกเดินทาง {1}）',
+  '今日紀錄':
+      'บันทึกวันนี้',
+  '要去哪裡？':
+      'จะไปที่ไหน？',
+  '或輸入其他地點':
+      'หรือพิมพ์สถานที่อื่น',
+  '出發':
+      'ออกเดินทาง',
+  '今天還沒有紀錄':
+      'วันนี้ยังไม่มีบันทึก',
+  '📍 {0}（點我看地圖）':
+      '📍 {0}（แตะเพื่อดูแผนที่）',
+  '{0} 月統計':
+      'สถิติเดือน {0}',
+  '出勤':
+      'มาทำงาน',
+  '{0} 天':
+      '{0} วัน',
+  '{0} 次':
+      '{0} ครั้ง',
+  '出勤明細':
+      'รายละเอียดการทำงาน',
+  '這個月還沒有出勤紀錄':
+      'เดือนนี้ยังไม่มีบันทึกการทำงาน',
+  '上班中':
+      'กำลังทำงาน',
+  '沒有外出':
+      'ไม่ได้ออกนอกร้าน',
+  '外出 {0} 次：{1}':
+      'ออกนอกร้าน {0} ครั้ง：{1}',
+  '{0} 管理':
+      '{0} ผู้ดูแล',
+  '店家位置設定':
+      'ตั้งค่าตำแหน่งร้าน',
+  '今日':
+      'วันนี้',
+  '統計':
+      'สถิติ',
+  '名單':
+      'รายชื่อ',
+  '今日 {0}':
+      'วันนี้ {0}',
+  '今日上班':
+      'มาทำงานวันนี้',
+  '{0} 人':
+      '{0} คน',
+  '今日外出':
+      'ออกนอกร้านวันนี้',
+  '每個人目前狀態':
+      'สถานะปัจจุบันของแต่ละคน',
+  '尚未打卡':
+      'ยังไม่ได้ลงเวลา',
+  '\n⚠ 上班打卡不在店家範圍':
+      '\n⚠ ลงเวลาเข้างานนอกบริเวณร้าน',
+  '上班 {0}・外出 {1} 次{2}':
+      'เข้างาน {0}・ออกนอกร้าน {1} ครั้ง{2}',
+  '外出中：{0}（{1} 出發）':
+      'ออกนอกร้าน：{0}（ออกเดินทาง {1}）',
+  '{0} ～ {1}・外出 {2} 次{3}':
+      '{0} ～ {1}・ออกนอกร้าน {2} ครั้ง{3}',
+  '手機：{0}':
+      'เบอร์โทร：{0}',
+  '出勤人次':
+      'จำนวนครั้งที่มาทำงาน',
+  '平均每天':
+      'เฉลี่ยต่อวัน',
+  '外出次數':
+      'จำนวนครั้งออกนอกร้าน',
+  '每日上班人數':
+      'จำนวนคนมาทำงานรายวัน',
+  '個人統計':
+      'สถิติรายบุคคล',
+  '名字':
+      'ชื่อ',
+  '外出地點':
+      'สถานที่ออกนอกร้าน',
+  '沒有外出紀錄':
+      'ไม่มีบันทึกการออกนอกร้าน',
+  '新註冊待審核（{0}）':
+      'สมัครใหม่รออนุมัติ（{0}）',
+  '拒絕':
+      'ปฏิเสธ',
+  '確定拒絕「{0}」的註冊？':
+      'ต้องการปฏิเสธการสมัครของ「{0}」ใช่ไหม？',
+  '已核准「{0}」':
+      'อนุมัติ「{0}」แล้ว',
+  '核准':
+      'อนุมัติ',
+  '名單（共 {0} 人）':
+      'รายชื่อ（ทั้งหมด {0} คน）',
+  '還沒有人，按右下角＋新增':
+      'ยังไม่มีรายชื่อ กด＋ที่มุมขวาล่างเพื่อเพิ่ม',
+  '刪除':
+      'ลบ',
+  '確定要刪除「{0}」嗎？\n（過去的紀錄會保留）':
+      'ต้องการลบ「{0}」ใช่ไหม？\n（บันทึกที่ผ่านมาจะยังเก็บไว้）',
+  '新增小姐':
+      'เพิ่มพนักงาน',
+  '編輯資料':
+      'แก้ไขข้อมูล',
+  '名字／代號':
+      'ชื่อ／ชื่อเล่น',
+  '手機號碼（登入用）':
+      'เบอร์โทรศัพท์（ใช้เข้าสู่ระบบ）',
+  '密碼（至少 6 碼）':
+      'รหัสผ่าน（อย่างน้อย 6 ตัว）',
+  '新密碼（不改請留空）':
+      'รหัสผ่านใหม่（ถ้าไม่เปลี่ยนให้เว้นว่าง）',
+  '請輸入名字':
+      'กรุณากรอกชื่อ',
+  '手機號碼格式錯誤（09 開頭，共 10 碼）':
+      'รูปแบบเบอร์โทรไม่ถูกต้อง（ขึ้นต้นด้วย 09 รวม 10 หลัก）',
+  '新密碼至少 6 碼':
+      'รหัสผ่านใหม่อย่างน้อย 6 ตัว',
+  '這個手機號碼已經有人用了':
+      'เบอร์โทรนี้มีคนใช้แล้ว',
+  '儲存':
+      'บันทึก',
+  '請填寫所有欄位':
+      'กรุณากรอกข้อมูลให้ครบทุกช่อง',
+  '兩次輸入的密碼不一樣':
+      'รหัสผ่านทั้งสองครั้งไม่ตรงกัน',
+  '這個手機號碼已經註冊過了':
+      'เบอร์โทรนี้สมัครไว้แล้ว',
+  '註冊成功':
+      'สมัครสำเร็จ',
+  '已送出申請，管理員核准後就可以用手機號碼登入。':
+      'ส่งคำขอแล้ว เมื่อผู้ดูแลอนุมัติ จะเข้าสู่ระบบด้วยเบอร์โทรได้',
+  '註冊帳號':
+      'สมัครบัญชี',
+  '*名字／代號':
+      '*ชื่อ／ชื่อเล่น',
+  '*手機號碼（之後用來登入）':
+      '*เบอร์โทรศัพท์（ใช้เข้าสู่ระบบภายหลัง）',
+  '*密碼（至少 6 碼）':
+      '*รหัสผ่าน（อย่างน้อย 6 ตัว）',
+  '*再輸入一次密碼':
+      '*กรอกรหัสผ่านอีกครั้ง',
+  '顯示密碼':
+      'แสดงรหัสผ่าน',
+  '送出註冊':
+      'ส่งใบสมัคร',
+  '送出後需要管理員核准，核准後才能登入打卡。':
+      'หลังส่งต้องรอผู้ดูแลอนุมัติ จึงจะเข้าสู่ระบบและลงเวลาได้',
+  '，建議到窗邊或門口再定位一次':
+      ' แนะนำให้ไปที่ริมหน้าต่างหรือหน้าประตูแล้วหาตำแหน่งอีกครั้ง',
+  '本次定位誤差約 {0} 公尺{1}':
+      'ครั้งนี้คลาดเคลื่อนประมาณ {0} เมตร{1}',
+  '範圍請輸入 10 ～ 5000 公尺':
+      'กรุณากรอกระยะ 10 ～ 5000 เมตร',
+  '座標格式錯誤':
+      'รูปแบบพิกัดไม่ถูกต้อง',
+  '已儲存（未設定店家位置）':
+      'บันทึกแล้ว（ยังไม่ได้ตั้งตำแหน่งร้าน）',
+  '店家位置已儲存':
+      'บันทึกตำแหน่งร้านแล้ว',
+  '方法一：站在店裡，用手機定位':
+      'วิธีที่ 1：ยืนอยู่ในร้าน แล้วใช้โทรศัพท์หาตำแหน่ง',
+  '用我現在的位置':
+      'ใช้ตำแหน่งปัจจุบันของฉัน',
+  '方法二：手動輸入座標':
+      'วิธีที่ 2：กรอกพิกัดเอง',
+  '在 Google 地圖長按店家位置，上方會出現座標，複製貼上即可。':
+      'ใน Google Maps กดค้างที่ตำแหน่งร้าน พิกัดจะแสดงด้านบน คัดลอกมาวางได้เลย',
+  '緯度（例如 25.033）':
+      'ละติจูด（เช่น 25.033）',
+  '經度（例如 121.565）':
+      'ลองจิจูด（เช่น 121.565）',
+  '在地圖確認':
+      'ตรวจสอบบนแผนที่',
+  '清除位置':
+      'ล้างตำแหน่ง',
+  '打卡規則':
+      'กฎการลงเวลา',
+  '允許範圍（公尺）':
+      'ระยะที่อนุญาต（เมตร）',
+  '建議 100～200，室內 GPS 常有幾十公尺誤差':
+      'แนะนำ 100～200 เพราะ GPS ในอาคารมักคลาดเคลื่อนหลายสิบเมตร',
+  '上班打卡必須在範圍內':
+      'ลงเวลาเข้างานต้องอยู่ในระยะที่กำหนด',
+  '關閉的話，只記錄位置、不擋打卡':
+      'ถ้าปิด จะบันทึกตำแหน่งอย่างเดียว ไม่บล็อกการลงเวลา',
+  '儲存設定':
+      'บันทึกการตั้งค่า',
+  '近 7 天':
+      '7 วันล่าสุด',
+  '本月':
+      'เดือนนี้',
+  '上月':
+      'เดือนที่แล้ว',
+};
