@@ -246,7 +246,6 @@ class Hostess {
   String phone;
   String password;
   bool approved; // 自己註冊的帳號要管理員核准才能登入
-  bool locationConsent = false; // 是否已同意打卡時記錄位置
   Hostess({
     required this.id,
     required this.name,
@@ -385,10 +384,6 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void giveLocationConsent(Hostess h) {
-    h.locationConsent = true;
-    notifyListeners();
-  }
 
   AppStore() {
     _seed();
@@ -709,35 +704,6 @@ bool isOutOfRange(LocationPoint? loc) {
   return d != null && d > store.radius;
 }
 
-// 第一次打卡前，請小姐同意記錄位置
-Future<bool> ensureLocationConsent(BuildContext context, Hostess h) async {
-  if (h.locationConsent) return true;
-  final ok = await showDialog<bool>(
-    context: context,
-    barrierDismissible: false,
-    builder: (c) => AlertDialog(
-      title: Text(tr('打卡定位說明')),
-      content: Text(
-        tr('按打卡按鈕（上班、外出、回店、下班）時，會記錄你當下的位置。\n\n・只在按下打卡的那一刻記錄，不會持續追蹤\n・用途：確認出勤\n・管理員可以查看你的打卡位置\n\n按「同意」後，手機會詢問是否允許使用位置，請按「允許」。'),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c, false),
-          child: Text(tr('不同意')),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(c, true),
-          child: Text(tr('同意')),
-        ),
-      ],
-    ),
-  );
-  if (ok == true) {
-    store.giveLocationConsent(h);
-    return true;
-  }
-  return false;
-}
 
 // ===================================================
 // 狀態小標籤
@@ -1055,10 +1021,8 @@ class ClockPanel extends StatelessWidget {
   final Hostess hostess;
   ClockPanel({super.key, required this.hostess});
 
-  // 取得打卡位置（第一次會先問是否同意）
+  // 取得打卡位置（直接定位，不再跳說明視窗）
   Future<LocationPoint?> locate(BuildContext context) async {
-    final agreed = await ensureLocationConsent(context, hostess);
-    if (!agreed || !context.mounted) return null;
     return getCurrentLocation(context);
   }
 
