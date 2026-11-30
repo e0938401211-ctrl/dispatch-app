@@ -4,6 +4,19 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+// Firebase 專案設定（金爵國際 jinjue-bb2e4）
+const firebaseOptions = FirebaseOptions(
+  apiKey: 'AIzaSyARjwvtyV2QUE8S3NI4WwEr9bHL77-C_zI',
+  authDomain: 'jinjue-bb2e4.firebaseapp.com',
+  projectId: 'jinjue-bb2e4',
+  storageBucket: 'jinjue-bb2e4.firebasestorage.app',
+  messagingSenderId: '407139762657',
+  appId: '1:407139762657:web:20914af0c4bc16495692a0',
+  measurementId: 'G-KFZVCVQD9Y',
+);
 import 'package:url_launcher/url_launcher.dart';
 
 // ===================================================
@@ -17,6 +30,8 @@ import 'package:url_launcher/url_launcher.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await loadLanguage(); // 讀取上次選的語言
+  await Firebase.initializeApp(options: firebaseOptions);
+  store.start(); // 連上雲端資料庫，開始即時同步
   runApp(MyApp());
 }
 
@@ -103,7 +118,67 @@ class MyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: appName,
       theme: ThemeData(colorSchemeSeed: gold),
-      home: LoginPage(),
+      home: StartupGate(),
+    );
+  }
+}
+
+// 等雲端資料載入好，再顯示登入頁（避免剛打開查無帳號）
+class StartupGate extends StatelessWidget {
+  StartupGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        if (store.connectError != null) {
+          return Scaffold(
+            backgroundColor: Colors.black,
+            body: Center(
+              child: Padding(
+                padding: EdgeInsets.all(32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cloud_off, size: 60, color: Colors.redAccent),
+                    SizedBox(height: 16),
+                    Text(tr('連不上雲端資料庫'),
+                        style: TextStyle(color: Colors.white, fontSize: 18)),
+                    SizedBox(height: 8),
+                    Text(tr('請確認已在 Firebase 開啟 Firestore 資料庫（測試模式）'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white54)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+        if (store.ready) return LoginPage();
+        return Scaffold(
+          backgroundColor: Colors.black,
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.diamond_outlined, size: 70, color: gold),
+                SizedBox(height: 16),
+                Text(appName,
+                    style: TextStyle(
+                        color: gold,
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold)),
+                SizedBox(height: 24),
+                CircularProgressIndicator(color: gold),
+                SizedBox(height: 16),
+                Text(tr('連線中…'),
+                    style: TextStyle(color: Colors.white54)),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -267,12 +342,14 @@ class LocationPoint {
 
 // 一次上班（打卡上班 ～ 打卡下班）
 class Attendance {
+  final String docId; // Firestore 文件 id
   final String hostessId;
   final DateTime clockIn;
   DateTime? clockOut;
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
   Attendance({
+    this.docId = '',
     required this.hostessId,
     required this.clockIn,
     this.clockOut,
@@ -283,6 +360,7 @@ class Attendance {
 
 // 一次外出（出發 ～ 回店）
 class Dispatch {
+  final String docId; // Firestore 文件 id
   final String hostessId;
   final String place;
   final DateTime outTime;
@@ -290,6 +368,7 @@ class Dispatch {
   LocationPoint? outLoc; // 出發時位置
   LocationPoint? backLoc; // 回店時位置
   Dispatch({
+    this.docId = '',
     required this.hostessId,
     required this.place,
     required this.outTime,
@@ -357,11 +436,10 @@ class TimelineEvent {
 // 之後接 Firebase，主要就是改這一塊
 // ===================================================
 class AppStore extends ChangeNotifier {
-  final List<Hostess> hostesses = [];
-  final List<Attendance> attendances = [];
-  final List<Dispatch> dispatches = [];
-  final List<String> commonPlaces = ['金星會館', '皇家飯店', '水晶酒店', '銀河KTV'];
-  int _nextId = 1;
+  List<Hostess> hostesses = [];
+  List<Attendance> attendances = [];
+  List<Dispatch> dispatches = [];
+  List<String> commonPlaces = [];
 
   // ---------- 店家位置設定（管理員設定） ----------
   double? storeLat;
@@ -369,7 +447,15 @@ class AppStore extends ChangeNotifier {
   double radius = 100; // 允許範圍（公尺）
   bool requireInRange = true; // 上班打卡是否必須在範圍內
 
+  bool hostessesLoaded = false;
+  bool settingsLoaded = false;
+  String? connectError; // 連不上 Firestore 時的錯誤訊息
+  bool get ready => hostessesLoaded && settingsLoaded;
+
   bool get hasStoreLocation => storeLat != null && storeLng != null;
+
+  // Firestore 捷徑
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
 
   // 離店家幾公尺（沒設定店家位置就回傳 null）
   double? distanceToStore(LocationPoint p) {
@@ -377,21 +463,108 @@ class AppStore extends ChangeNotifier {
     return Geolocator.distanceBetween(storeLat!, storeLng!, p.lat, p.lng);
   }
 
-  void setStoreSettings(
-      double? lat, double? lng, double newRadius, bool require) {
-    storeLat = lat;
-    storeLng = lng;
-    radius = newRadius;
-    requireInRange = require;
+  // ---------- 時間 / 位置 轉換 ----------
+  static DateTime? _toDate(dynamic t) =>
+      t == null ? null : (t as Timestamp).toDate();
+
+  static Map<String, dynamic>? _locToMap(LocationPoint? l) => l == null
+      ? null
+      : {'lat': l.lat, 'lng': l.lng, 'acc': l.accuracy};
+
+  static LocationPoint? _mapToLoc(dynamic m) => m == null
+      ? null
+      : LocationPoint(
+          lat: (m['lat'] as num).toDouble(),
+          lng: (m['lng'] as num).toDouble(),
+          accuracy: (m['acc'] as num?)?.toDouble() ?? 0,
+        );
+
+  // ---------- 連上 Firestore，開始即時同步 ----------
+  void start() {
+    _db.collection('hostesses').snapshots().listen((snap) {
+      hostesses = snap.docs.map((d) {
+        final m = d.data();
+        return Hostess(
+          id: d.id,
+          name: (m['name'] ?? '') as String,
+          phone: (m['phone'] ?? '') as String,
+          password: (m['password'] ?? '') as String,
+          approved: (m['approved'] ?? true) as bool,
+        );
+      }).toList();
+      hostessesLoaded = true;
+      notifyListeners();
+    }, onError: _onError);
+
+    _db.collection('attendances').snapshots().listen((snap) {
+      attendances = snap.docs.map((d) {
+        final m = d.data();
+        return Attendance(
+          docId: d.id,
+          hostessId: (m['hostessId'] ?? '') as String,
+          clockIn: _toDate(m['clockIn']) ?? DateTime.now(),
+          clockOut: _toDate(m['clockOut']),
+          inLoc: _mapToLoc(m['inLoc']),
+          outLoc: _mapToLoc(m['outLoc']),
+        );
+      }).toList();
+      notifyListeners();
+    });
+
+    _db.collection('dispatches').snapshots().listen((snap) {
+      dispatches = snap.docs.map((d) {
+        final m = d.data();
+        return Dispatch(
+          docId: d.id,
+          hostessId: (m['hostessId'] ?? '') as String,
+          place: (m['place'] ?? '') as String,
+          outTime: _toDate(m['outTime']) ?? DateTime.now(),
+          backTime: _toDate(m['backTime']),
+          outLoc: _mapToLoc(m['outLoc']),
+          backLoc: _mapToLoc(m['backLoc']),
+        );
+      }).toList();
+      notifyListeners();
+    });
+
+    _db.doc('settings/store').snapshots().listen((doc) {
+      if (doc.exists) {
+        final m = doc.data()!;
+        storeLat = (m['storeLat'] as num?)?.toDouble();
+        storeLng = (m['storeLng'] as num?)?.toDouble();
+        radius = (m['radius'] as num?)?.toDouble() ?? 100;
+        requireInRange = (m['requireInRange'] ?? true) as bool;
+        commonPlaces = List<String>.from(m['places'] ?? const []);
+      } else {
+        // 第一次使用：建立預設設定
+        _db.doc('settings/store').set({
+          'radius': 100,
+          'requireInRange': true,
+          'places': ['金星會館', '皇家飯店', '水晶酒店', '銀河KTV'],
+        });
+      }
+      settingsLoaded = true;
+      notifyListeners();
+    }, onError: _onError);
+  }
+
+  // 連不上資料庫（通常是還沒開 Firestore 或規則擋住）
+  void _onError(Object e) {
+    connectError = '$e';
+    hostessesLoaded = true;
+    settingsLoaded = true;
     notifyListeners();
   }
 
-
-  AppStore() {
-    _seed();
+  void setStoreSettings(
+      double? lat, double? lng, double newRadius, bool require) {
+    _db.doc('settings/store').set({
+      'storeLat': lat,
+      'storeLng': lng,
+      'radius': newRadius,
+      'requireInRange': require,
+    }, SetOptions(merge: true));
   }
-
-  String _newId() => 'h${_nextId++}';
 
   Hostess? findByPhone(String phone) {
     for (final h in hostesses) {
@@ -473,67 +646,79 @@ class AppStore extends ChangeNotifier {
     return tr('（已刪除）');
   }
 
-  // ---------- 打卡動作 ----------
+  // ---------- 打卡動作（都寫到 Firestore，畫面會透過即時同步自動更新）----------
   void clockIn(String hostessId, {LocationPoint? loc}) {
     // 只有「還在上班中（尚未下班）」才擋；已下班可以再上一輪
     final last = todayAttendance(hostessId);
     if (last != null && last.clockOut == null) return;
-    attendances.add(Attendance(
-        hostessId: hostessId, clockIn: DateTime.now(), inLoc: loc));
-    notifyListeners();
+    _db.collection('attendances').add({
+      'hostessId': hostessId,
+      'clockIn': Timestamp.fromDate(DateTime.now()),
+      'clockOut': null,
+      'inLoc': _locToMap(loc),
+      'outLoc': null,
+    });
   }
 
   void goOut(String hostessId, String place, {LocationPoint? loc}) {
     if (currentDispatch(hostessId) != null) return;
-    dispatches.add(Dispatch(
-        hostessId: hostessId,
-        place: place,
-        outTime: DateTime.now(),
-        outLoc: loc));
-    notifyListeners();
+    _db.collection('dispatches').add({
+      'hostessId': hostessId,
+      'place': place,
+      'outTime': Timestamp.fromDate(DateTime.now()),
+      'backTime': null,
+      'outLoc': _locToMap(loc),
+      'backLoc': null,
+    });
   }
 
   // ---------- 外出地點清單（管理員維護）----------
   bool addPlace(String name) {
     final n = name.trim();
     if (n.isEmpty || commonPlaces.contains(n)) return false;
-    commonPlaces.add(n);
-    notifyListeners();
+    _db.doc('settings/store').set(
+        {'places': [...commonPlaces, n]}, SetOptions(merge: true));
     return true;
   }
 
   bool renamePlace(int index, String newName) {
     final n = newName.trim();
     if (n.isEmpty || commonPlaces.contains(n)) return false;
-    commonPlaces[index] = n;
-    notifyListeners();
+    final list = [...commonPlaces];
+    list[index] = n;
+    _db.doc('settings/store').set({'places': list}, SetOptions(merge: true));
     return true;
   }
 
   void removePlace(int index) {
-    commonPlaces.removeAt(index);
-    notifyListeners();
+    final list = [...commonPlaces]..removeAt(index);
+    _db.doc('settings/store').set({'places': list}, SetOptions(merge: true));
   }
 
   void comeBack(String hostessId, {LocationPoint? loc}) {
     final d = currentDispatch(hostessId);
     if (d == null) return;
-    d.backTime = DateTime.now();
-    d.backLoc = loc;
-    notifyListeners();
+    _db.collection('dispatches').doc(d.docId).update({
+      'backTime': Timestamp.fromDate(DateTime.now()),
+      'backLoc': _locToMap(loc),
+    });
   }
 
   void clockOut(String hostessId, {LocationPoint? loc}) {
     final d = currentDispatch(hostessId);
     if (d != null) {
-      d.backTime = DateTime.now(); // 外出中直接下班，順便算回店
-      d.backLoc = loc;
+      // 外出中直接下班，順便算回店
+      _db.collection('dispatches').doc(d.docId).update({
+        'backTime': Timestamp.fromDate(DateTime.now()),
+        'backLoc': _locToMap(loc),
+      });
     }
     final att = todayAttendance(hostessId);
     if (att == null || att.clockOut != null) return;
-    att.clockOut = DateTime.now();
-    att.outLoc = loc;
-    notifyListeners();
+    _db.collection('attendances').doc(att.docId).update({
+      'clockOut': Timestamp.fromDate(DateTime.now()),
+      'outLoc': _locToMap(loc),
+    });
   }
 
   // ---------- 名單管理 ----------
@@ -547,111 +732,36 @@ class AppStore extends ChangeNotifier {
 
   // 管理員新增：直接核准
   void addHostess(String name, String phone, String password) {
-    hostesses.add(Hostess(
-        id: _newId(), name: name, phone: phone, password: password));
-    notifyListeners();
+    _db.collection('hostesses').add({
+      'name': name,
+      'phone': phone,
+      'password': password,
+      'approved': true,
+    });
   }
 
   // 小姐自己註冊：等管理員核准
   void registerHostess(String name, String phone, String password) {
-    hostesses.add(Hostess(
-      id: _newId(),
-      name: name,
-      phone: phone,
-      password: password,
-      approved: false,
-    ));
-    notifyListeners();
+    _db.collection('hostesses').add({
+      'name': name,
+      'phone': phone,
+      'password': password,
+      'approved': false,
+    });
   }
 
   void approveHostess(Hostess h) {
-    h.approved = true;
-    notifyListeners();
+    _db.collection('hostesses').doc(h.id).update({'approved': true});
   }
 
   void updateHostess(Hostess h, String name, String phone, String password) {
-    h.name = name;
-    h.phone = phone;
-    if (password.isNotEmpty) h.password = password; // 空白 = 不改密碼
-    notifyListeners();
+    final data = <String, dynamic>{'name': name, 'phone': phone};
+    if (password.isNotEmpty) data['password'] = password; // 空白 = 不改密碼
+    _db.collection('hostesses').doc(h.id).update(data);
   }
 
   void removeHostess(Hostess h) {
-    hostesses.remove(h);
-    notifyListeners();
-  }
-
-  // ---------- 測試資料 ----------
-  void _seed() {
-    const names = ['小美', '小雪', '小琪', '小婷', '小安', '小玲'];
-    for (var i = 0; i < names.length; i++) {
-      hostesses.add(Hostess(
-        id: _newId(),
-        name: names[i],
-        phone: '09110000${two(i + 1)}',
-        password: '123456',
-      ));
-    }
-    // 一位剛註冊、等待核准的（測試用）
-    hostesses.add(Hostess(
-      id: _newId(),
-      name: '小芳',
-      phone: '0911000007',
-      password: '123456',
-      approved: false,
-    ));
-    final working = approvedHostesses; // 下面的測試紀錄只給已核准的人
-
-    final today = businessDay(DateTime.now());
-
-    // 過去 40 天的紀錄
-    for (var d = 1; d <= 40; d++) {
-      final day = DateTime(today.year, today.month, today.day - d);
-      for (var i = 0; i < working.length; i++) {
-        if ((d + i) % 3 == 0) continue; // 有幾天休假
-        final h = working[i];
-        final inTime = day.add(Duration(hours: 20, minutes: i * 7));
-        final outTime = day.add(Duration(hours: 27, minutes: i * 5));
-        attendances.add(
-            Attendance(hostessId: h.id, clockIn: inTime, clockOut: outTime));
-        final times = (d + i) % 4;
-        for (var k = 0; k < times; k++) {
-          final o = inTime.add(Duration(hours: 1 + k * 2));
-          dispatches.add(Dispatch(
-            hostessId: h.id,
-            place: commonPlaces[(d + i + k) % commonPlaces.length],
-            outTime: o,
-            backTime: o.add(Duration(minutes: 70)),
-          ));
-        }
-      }
-    }
-
-    // 今天：放幾筆讓畫面有東西看
-    final now = DateTime.now();
-    final dayStart = today.add(Duration(hours: 8));
-    if (now.subtract(Duration(hours: 3)).isAfter(dayStart)) {
-      final h0 = hostesses[0].id;
-      final h1 = hostesses[1].id;
-      final h2 = hostesses[2].id;
-      attendances.add(Attendance(
-          hostessId: h0, clockIn: now.subtract(Duration(hours: 2))));
-      dispatches.add(Dispatch(
-        hostessId: h0,
-        place: commonPlaces[0],
-        outTime: now.subtract(Duration(minutes: 90)),
-        backTime: now.subtract(Duration(minutes: 30)),
-      ));
-      attendances.add(Attendance(
-          hostessId: h1, clockIn: now.subtract(Duration(hours: 3))));
-      dispatches.add(Dispatch(
-        hostessId: h1,
-        place: commonPlaces[1],
-        outTime: now.subtract(Duration(minutes: 40)),
-      ));
-      attendances.add(Attendance(
-          hostessId: h2, clockIn: now.subtract(Duration(hours: 1))));
-    }
+    _db.collection('hostesses').doc(h.id).delete();
   }
 }
 
@@ -995,7 +1105,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                 SizedBox(height: 20),
                 Text(
-                  tr('測試帳號\n小姐：0911000001 ～ 0911000006\n管理員：admin\n密碼都是：123456'),
+                  tr('管理員登入：帳號 admin，密碼 123456\n小姐請先註冊，或由管理員新增'),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.white38, height: 1.6),
                 ),
@@ -2750,8 +2860,14 @@ const Map<String, String> thaiText = {
       'ยังไม่มีบัญชี？',
   '註冊':
       'สมัครสมาชิก',
-  '測試帳號\n小姐：0911000001 ～ 0911000006\n管理員：admin\n密碼都是：123456':
-      'บัญชีทดสอบ\nพนักงาน：0911000001 ～ 0911000006\nผู้ดูแล：admin\nรหัสผ่านทั้งหมด：123456',
+  '管理員登入：帳號 admin，密碼 123456\n小姐請先註冊，或由管理員新增':
+      'ผู้ดูแลเข้าสู่ระบบ：บัญชี admin รหัสผ่าน 123456\nพนักงานกรุณาสมัครก่อน หรือให้ผู้ดูแลเพิ่ม',
+  '連線中…':
+      'กำลังเชื่อมต่อ…',
+  '連不上雲端資料庫':
+      'เชื่อมต่อฐานข้อมูลคลาวด์ไม่ได้',
+  '請確認已在 Firebase 開啟 Firestore 資料庫（測試模式）':
+      'กรุณาตรวจสอบว่าเปิด Firestore ใน Firebase แล้ว（โหมดทดสอบ）',
   '打卡':
       'ลงเวลา',
   '我的紀錄':
