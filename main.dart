@@ -490,7 +490,28 @@ class AppStore extends ChangeNotifier {
         place: place,
         outTime: DateTime.now(),
         outLoc: loc));
-    if (!commonPlaces.contains(place)) commonPlaces.add(place);
+    notifyListeners();
+  }
+
+  // ---------- 外出地點清單（管理員維護）----------
+  bool addPlace(String name) {
+    final n = name.trim();
+    if (n.isEmpty || commonPlaces.contains(n)) return false;
+    commonPlaces.add(n);
+    notifyListeners();
+    return true;
+  }
+
+  bool renamePlace(int index, String newName) {
+    final n = newName.trim();
+    if (n.isEmpty || commonPlaces.contains(n)) return false;
+    commonPlaces[index] = n;
+    notifyListeners();
+    return true;
+  }
+
+  void removePlace(int index) {
+    commonPlaces.removeAt(index);
     notifyListeners();
   }
 
@@ -1182,7 +1203,7 @@ class ClockPanel extends StatelessWidget {
   }
 }
 
-// 選外出地點的視窗
+// 選外出地點的視窗（只能從管理員設定的清單點選）
 class PlaceDialog extends StatefulWidget {
   PlaceDialog({super.key});
 
@@ -1191,77 +1212,48 @@ class PlaceDialog extends StatefulWidget {
 }
 
 class _PlaceDialogState extends State<PlaceDialog> {
-  final placeController = TextEditingController();
-
-  @override
-  void dispose() {
-    placeController.dispose();
-    super.dispose();
-  }
-
-  void submit() {
-    final typed = placeController.text.trim();
-    if (typed.isEmpty) {
-      toast(context, tr('請輸入外出地點'));
-      return;
-    }
-    Navigator.pop(context, typed);
-  }
+  String? selected;
 
   @override
   Widget build(BuildContext context) {
-    // 最近去過的地點，點一下就自動填入，不用重打
-    final recent = store.commonPlaces.reversed.take(6).toList();
+    final places = store.commonPlaces;
 
     return AlertDialog(
       title: Text(tr('要去哪裡？')),
       content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: placeController,
-              autofocus: true,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => submit(),
-              decoration: InputDecoration(
-                labelText: tr('外出地點'),
-                hintText: tr('請輸入地點'),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-            if (recent.isNotEmpty) ...[
-              SizedBox(height: 12),
-              Text(tr('最近去過'),
-                  style: TextStyle(color: Colors.grey, fontSize: 13)),
-              SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: recent.map((p) {
-                  return ActionChip(
-                    label: Text(p),
-                    onPressed: () => setState(() {
-                      placeController.text = p;
-                    }),
+        child: places.isEmpty
+            ? Text(tr('還沒有外出地點，請管理員先設定'),
+                style: TextStyle(color: Colors.grey))
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: places.map((p) {
+                  return RadioListTile<String>(
+                    title: Text(p),
+                    value: p,
+                    groupValue: selected,
+                    contentPadding: EdgeInsets.zero,
+                    onChanged: (v) => setState(() => selected = v),
                   );
                 }).toList(),
               ),
-            ],
-          ],
-        ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(tr('取消')),
         ),
-        TextButton(
-          onPressed: submit,
-          child: Text(tr('出發')),
-        ),
+        if (places.isNotEmpty)
+          TextButton(
+            onPressed: () {
+              if (selected == null) {
+                toast(context, tr('請選擇外出地點'));
+                return;
+              }
+              Navigator.pop(context, selected);
+            },
+            child: Text(tr('出發')),
+          ),
       ],
     );
   }
@@ -1415,10 +1407,8 @@ class _AdminHomeState extends State<AdminHome> {
           backgroundColor: pageBg,
           appBar: blackBar(tr('{0} 管理', [appName]), actions: [
             IconButton(
-              icon: Icon(store.hasStoreLocation
-                  ? Icons.location_on
-                  : Icons.location_off),
-              tooltip: tr('店家位置設定'),
+              icon: Icon(Icons.settings),
+              tooltip: tr('設定'),
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => StoreSettingsPage()),
@@ -2369,7 +2359,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 
     return Scaffold(
       backgroundColor: pageBg,
-      appBar: blackBar(tr('店家位置設定')),
+      appBar: blackBar(tr('設定')),
       body: ListView(
         padding: EdgeInsets.all(16),
         children: [
@@ -2495,10 +2485,142 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             ),
           ),
+
+          SizedBox(height: 20),
+          // ---------- 外出地點清單（即時儲存）----------
+          ListenableBuilder(
+            listenable: store,
+            builder: (context, _) => Card(
+              color: Colors.white,
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(tr('外出地點清單'),
+                              style: TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => editPlaceDialog(context, null),
+                          icon: Icon(Icons.add),
+                          label: Text(tr('新增')),
+                        ),
+                      ],
+                    ),
+                    Text(tr('小姐外出時從這個清單點選，不用自己打字'),
+                        style: TextStyle(color: Colors.grey, fontSize: 13)),
+                    SizedBox(height: 8),
+                    if (store.commonPlaces.isEmpty)
+                      Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text(tr('還沒有地點，按右上角新增'),
+                            style: TextStyle(color: Colors.grey)),
+                      ),
+                    ...store.commonPlaces.asMap().entries.map((e) {
+                      final i = e.key;
+                      final name = e.value;
+                      return Column(
+                        children: [
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.place, color: Colors.orange),
+                            title: Text(name),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.edit),
+                                  onPressed: () =>
+                                      editPlaceDialog(context, i),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.delete, color: Colors.red),
+                                  onPressed: () async {
+                                    final ok = await confirmDialog(context,
+                                        tr('刪除'), tr('確定要刪除「{0}」嗎？', [name]));
+                                    if (ok) store.removePlace(i);
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (i < store.commonPlaces.length - 1)
+                            Divider(height: 1),
+                        ],
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: 24),
         ],
       ),
     );
   }
+}
+
+// 新增／改名外出地點（index 為 null 代表新增）
+Future<void> editPlaceDialog(BuildContext context, int? index) async {
+  final controller = TextEditingController(
+      text: index == null ? '' : store.commonPlaces[index]);
+  String? error;
+
+  await showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setDialogState) => AlertDialog(
+        title: Text(index == null ? tr('新增地點') : tr('修改地點')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: tr('地點名稱'),
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            if (error != null)
+              Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: Text(error!, style: TextStyle(color: Colors.red)),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(tr('取消')),
+          ),
+          TextButton(
+            onPressed: () {
+              final name = controller.text.trim();
+              if (name.isEmpty) {
+                setDialogState(() => error = tr('請輸入地點名稱'));
+                return;
+              }
+              final ok = index == null
+                  ? store.addPlace(name)
+                  : store.renamePlace(index, name);
+              if (!ok) {
+                setDialogState(() => error = tr('這個地點已經在清單裡了'));
+                return;
+              }
+              Navigator.pop(dialogContext);
+            },
+            child: Text(tr('儲存')),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ===================================================
@@ -2506,6 +2628,30 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 // 要改泰文翻譯就改這裡，左邊的中文不要動
 // ===================================================
 const Map<String, String> thaiText = {
+  '設定':
+      'ตั้งค่า',
+  '還沒有外出地點，請管理員先設定':
+      'ยังไม่มีสถานที่ออกนอกร้าน กรุณาให้ผู้ดูแลตั้งค่าก่อน',
+  '請選擇外出地點':
+      'กรุณาเลือกสถานที่ออกนอกร้าน',
+  '外出地點清單':
+      'รายการสถานที่ออกนอกร้าน',
+  '小姐外出時從這個清單點選，不用自己打字':
+      'เมื่อออกนอกร้าน พนักงานเลือกจากรายการนี้ ไม่ต้องพิมพ์เอง',
+  '還沒有地點，按右上角新增':
+      'ยังไม่มีสถานที่ กดเพิ่มที่มุมขวาบน',
+  '確定要刪除「{0}」嗎？':
+      'ต้องการลบ「{0}」ใช่ไหม？',
+  '新增地點':
+      'เพิ่มสถานที่',
+  '修改地點':
+      'แก้ไขสถานที่',
+  '地點名稱':
+      'ชื่อสถานที่',
+  '請輸入地點名稱':
+      'กรุณากรอกชื่อสถานที่',
+  '這個地點已經在清單裡了':
+      'สถานที่นี้มีอยู่ในรายการแล้ว',
   '地圖':
       'แผนที่',
   '店家':
