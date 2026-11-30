@@ -355,17 +355,19 @@ class LocationPoint {
   LocationPoint({required this.lat, required this.lng, required this.accuracy});
 }
 
-// 一次上班（打卡上班 ～ 打卡下班）
+// 一次上班（到了地點按上班開始 ～ 按下班結束）
 class Attendance {
   final String docId; // Firestore 文件 id
   final String hostessId;
-  final DateTime clockIn;
-  DateTime? clockOut;
+  final String place; // 工作地點
+  final DateTime clockIn; // 上班（開始）時間
+  DateTime? clockOut; // 下班（結束）時間
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
   Attendance({
     this.docId = '',
     required this.hostessId,
+    this.place = '',
     required this.clockIn,
     this.clockOut,
     this.inLoc,
@@ -373,37 +375,15 @@ class Attendance {
   });
 }
 
-// 一次外出（出發 ～ 回店）
-class Dispatch {
-  final String docId; // Firestore 文件 id
-  final String hostessId;
-  final String place;
-  final DateTime outTime;
-  DateTime? backTime;
-  LocationPoint? outLoc; // 出發時位置
-  LocationPoint? backLoc; // 回店時位置
-  Dispatch({
-    this.docId = '',
-    required this.hostessId,
-    required this.place,
-    required this.outTime,
-    this.backTime,
-    this.outLoc,
-    this.backLoc,
-  });
-}
-
-enum WorkStatus { notIn, inStore, out, off }
+enum WorkStatus { notIn, working, off }
 
 extension WorkStatusText on WorkStatus {
   String get label {
     switch (this) {
       case WorkStatus.notIn:
-        return tr('未到');
-      case WorkStatus.inStore:
-        return tr('在店');
-      case WorkStatus.out:
-        return tr('外出中');
+        return tr('未上班');
+      case WorkStatus.working:
+        return tr('工作中');
       case WorkStatus.off:
         return tr('已下班');
     }
@@ -413,26 +393,22 @@ extension WorkStatusText on WorkStatus {
     switch (this) {
       case WorkStatus.notIn:
         return Colors.grey;
-      case WorkStatus.inStore:
+      case WorkStatus.working:
         return Colors.green;
-      case WorkStatus.out:
-        return Colors.orange;
       case WorkStatus.off:
         return Colors.blueGrey;
     }
   }
 
-  // 管理員列表排序：外出中 → 在店 → 已下班 → 未到
+  // 管理員列表排序：工作中 → 已下班 → 未上班
   int get sortRank {
     switch (this) {
-      case WorkStatus.out:
+      case WorkStatus.working:
         return 0;
-      case WorkStatus.inStore:
-        return 1;
       case WorkStatus.off:
-        return 2;
+        return 1;
       case WorkStatus.notIn:
-        return 3;
+        return 2;
     }
   }
 }
@@ -453,7 +429,6 @@ class TimelineEvent {
 class AppStore extends ChangeNotifier {
   List<Hostess> hostesses = [];
   List<Attendance> attendances = [];
-  List<Dispatch> dispatches = [];
   List<String> commonPlaces = [];
 
   // ---------- 店家位置設定（管理員設定） ----------
@@ -517,26 +492,11 @@ class AppStore extends ChangeNotifier {
         return Attendance(
           docId: d.id,
           hostessId: (m['hostessId'] ?? '') as String,
+          place: (m['place'] ?? '') as String,
           clockIn: _toDate(m['clockIn']) ?? DateTime.now(),
           clockOut: _toDate(m['clockOut']),
           inLoc: _mapToLoc(m['inLoc']),
           outLoc: _mapToLoc(m['outLoc']),
-        );
-      }).toList();
-      notifyListeners();
-    });
-
-    _db.collection('dispatches').snapshots().listen((snap) {
-      dispatches = snap.docs.map((d) {
-        final m = d.data();
-        return Dispatch(
-          docId: d.id,
-          hostessId: (m['hostessId'] ?? '') as String,
-          place: (m['place'] ?? '') as String,
-          outTime: _toDate(m['outTime']) ?? DateTime.now(),
-          backTime: _toDate(m['backTime']),
-          outLoc: _mapToLoc(m['outLoc']),
-          backLoc: _mapToLoc(m['backLoc']),
         );
       }).toList();
       notifyListeners();
@@ -600,46 +560,37 @@ class AppStore extends ChangeNotifier {
     return result;
   }
 
-  // 目前還沒回店的外出
-  Dispatch? currentDispatch(String hostessId) {
-    for (final d in dispatches) {
-      if (d.hostessId == hostessId && d.backTime == null) return d;
-    }
+  // 目前還在工作中的那一節（尚未下班）
+  Attendance? openAttendance(String hostessId) {
+    final att = todayAttendance(hostessId);
+    if (att != null && att.clockOut == null) return att;
     return null;
   }
 
   WorkStatus statusOf(String hostessId) {
     final att = todayAttendance(hostessId);
     if (att == null) return WorkStatus.notIn;
-    if (att.clockOut != null) return WorkStatus.off;
-    if (currentDispatch(hostessId) != null) return WorkStatus.out;
-    return WorkStatus.inStore;
+    if (att.clockOut == null) return WorkStatus.working;
+    return WorkStatus.off;
   }
 
-  List<Dispatch> dispatchesOnDay(String hostessId, DateTime day) {
-    return dispatches
-        .where((d) => d.hostessId == hostessId && businessDay(d.outTime) == day)
-        .toList();
+  // 某人某天的所有上班紀錄（每一節）
+  List<Attendance> attendancesOnDay(String hostessId, DateTime day) {
+    return attendances
+        .where((a) =>
+            a.hostessId == hostessId && businessDay(a.clockIn) == day)
+        .toList()
+      ..sort((a, b) => a.clockIn.compareTo(b.clockIn));
   }
 
   List<TimelineEvent> eventsOnDay(String hostessId, DateTime day) {
     final events = <TimelineEvent>[];
-    for (final a in attendances) {
-      if (a.hostessId == hostessId && businessDay(a.clockIn) == day) {
+    for (final a in attendancesOnDay(hostessId, day)) {
+      events.add(TimelineEvent(a.clockIn, tr('上班：{0}', [a.place]),
+          Icons.login, Colors.green, a.inLoc));
+      if (a.clockOut != null) {
         events.add(TimelineEvent(
-            a.clockIn, tr('上班打卡'), Icons.login, Colors.green, a.inLoc));
-        if (a.clockOut != null) {
-          events.add(TimelineEvent(
-              a.clockOut!, tr('下班打卡'), Icons.logout, Colors.red, a.outLoc));
-        }
-      }
-    }
-    for (final d in dispatchesOnDay(hostessId, day)) {
-      events.add(TimelineEvent(d.outTime, tr('外出：{0}', [d.place]),
-          Icons.directions_car, Colors.orange, d.outLoc));
-      if (d.backTime != null) {
-        events.add(TimelineEvent(
-            d.backTime!, tr('回店'), Icons.storefront, Colors.blue, d.backLoc));
+            a.clockOut!, tr('下班'), Icons.logout, Colors.red, a.outLoc));
       }
     }
     events.sort((a, b) => a.time.compareTo(b.time));
@@ -662,12 +613,12 @@ class AppStore extends ChangeNotifier {
   }
 
   // ---------- 打卡動作（都寫到 Firestore，畫面會透過即時同步自動更新）----------
-  void clockIn(String hostessId, {LocationPoint? loc}) {
-    // 只有「還在上班中（尚未下班）」才擋；已下班可以再上一輪
-    final last = todayAttendance(hostessId);
-    if (last != null && last.clockOut == null) return;
+  // 到了地點按上班：開始新的一節
+  void clockIn(String hostessId, String place, {LocationPoint? loc}) {
+    if (openAttendance(hostessId) != null) return; // 還在工作中就不重複開
     _db.collection('attendances').add({
       'hostessId': hostessId,
+      'place': place,
       'clockIn': Timestamp.fromDate(DateTime.now()),
       'clockOut': null,
       'inLoc': _locToMap(loc),
@@ -675,15 +626,13 @@ class AppStore extends ChangeNotifier {
     });
   }
 
-  void goOut(String hostessId, String place, {LocationPoint? loc}) {
-    if (currentDispatch(hostessId) != null) return;
-    _db.collection('dispatches').add({
-      'hostessId': hostessId,
-      'place': place,
-      'outTime': Timestamp.fromDate(DateTime.now()),
-      'backTime': null,
+  // 按下班：結束目前這一節
+  void clockOut(String hostessId, {LocationPoint? loc}) {
+    final att = openAttendance(hostessId);
+    if (att == null) return;
+    _db.collection('attendances').doc(att.docId).update({
+      'clockOut': Timestamp.fromDate(DateTime.now()),
       'outLoc': _locToMap(loc),
-      'backLoc': null,
     });
   }
 
@@ -708,32 +657,6 @@ class AppStore extends ChangeNotifier {
   void removePlace(int index) {
     final list = [...commonPlaces]..removeAt(index);
     _db.doc('settings/store').set({'places': list}, SetOptions(merge: true));
-  }
-
-  void comeBack(String hostessId, {LocationPoint? loc}) {
-    final d = currentDispatch(hostessId);
-    if (d == null) return;
-    _db.collection('dispatches').doc(d.docId).update({
-      'backTime': Timestamp.fromDate(DateTime.now()),
-      'backLoc': _locToMap(loc),
-    });
-  }
-
-  void clockOut(String hostessId, {LocationPoint? loc}) {
-    final d = currentDispatch(hostessId);
-    if (d != null) {
-      // 外出中直接下班，順便算回店
-      _db.collection('dispatches').doc(d.docId).update({
-        'backTime': Timestamp.fromDate(DateTime.now()),
-        'backLoc': _locToMap(loc),
-      });
-    }
-    final att = todayAttendance(hostessId);
-    if (att == null || att.clockOut != null) return;
-    _db.collection('attendances').doc(att.docId).update({
-      'clockOut': Timestamp.fromDate(DateTime.now()),
-      'outLoc': _locToMap(loc),
-    });
   }
 
   // ---------- 名單管理 ----------
@@ -1186,41 +1109,8 @@ class ClockPanel extends StatelessWidget {
 
   String savedText(LocationPoint? loc) => loc == null ? '' : tr('（已記錄位置）');
 
+  // 上班：先選地點，再定位，再開始計時
   Future<void> doClockIn(BuildContext context) async {
-    final loc = await locate(context);
-    if (!context.mounted) return;
-
-    // 有設定店家位置，而且要求必須在範圍內
-    if (store.hasStoreLocation && store.requireInRange) {
-      if (loc == null) {
-        toast(context, tr('需要定位才能上班打卡'));
-        return;
-      }
-      final d = store.distanceToStore(loc)!;
-      if (d > store.radius) {
-        await showDialog(
-          context: context,
-          builder: (c) => AlertDialog(
-            title: Text(tr('不在店家範圍內')),
-            content: Text(
-                tr('你目前距離店家約 {0} 公尺，要在 {1} 公尺內才能上班打卡。', [d.round(), store.radius.round()])),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c),
-                child: Text(tr('知道了')),
-              ),
-            ],
-          ),
-        );
-        return;
-      }
-    }
-
-    store.clockIn(hostess.id, loc: loc);
-    toast(context, tr('上班打卡成功 {0}{1}', [fmtTime(DateTime.now()), savedText(loc)]));
-  }
-
-  Future<void> doGoOut(BuildContext context) async {
     final place = await showDialog<String>(
       context: context,
       builder: (_) => PlaceDialog(),
@@ -1228,59 +1118,37 @@ class ClockPanel extends StatelessWidget {
     if (place == null || place.trim().isEmpty || !context.mounted) return;
     final loc = await locate(context);
     if (!context.mounted) return;
-    store.goOut(hostess.id, place.trim(), loc: loc);
-    toast(context, tr('外出：{0}{1}', [place.trim(), savedText(loc)]));
+    store.clockIn(hostess.id, place.trim(), loc: loc);
+    toast(context,
+        tr('上班成功：{0} {1}', [place.trim(), fmtTime(DateTime.now())]));
   }
 
-  Future<void> doComeBack(BuildContext context) async {
-    final loc = await locate(context);
-    if (!context.mounted) return;
-    store.comeBack(hostess.id, loc: loc);
-    toast(context, tr('已回店{0}', [savedText(loc)]));
-  }
-
-  Future<void> doClockOut(BuildContext context, String message) async {
-    final ok = await confirmDialog(context, tr('下班打卡'), message);
+  Future<void> doClockOut(BuildContext context) async {
+    final ok = await confirmDialog(context, tr('下班'), tr('確定要下班結束了嗎？'));
     if (!ok || !context.mounted) return;
     final loc = await locate(context);
     if (!context.mounted) return;
     store.clockOut(hostess.id, loc: loc);
-    toast(context, tr('下班打卡成功，辛苦了！{0}', [savedText(loc)]));
+    toast(context, tr('下班成功，辛苦了！{0}', [savedText(loc)]));
   }
 
   List<Widget> actionButtons(BuildContext context, WorkStatus status) {
     switch (status) {
       case WorkStatus.notIn:
         return [
-          bigButton(tr('上班打卡'), Icons.login, Colors.green,
+          bigButton(tr('上班（選地點開始）'), Icons.login, Colors.green,
               () => doClockIn(context)),
-          if (store.hasStoreLocation && store.requireInRange) ...[
-            SizedBox(height: 8),
-            Text(tr('需在店家 {0} 公尺內打卡', [store.radius.round()]),
-                style: TextStyle(color: Colors.grey)),
-          ],
         ];
-      case WorkStatus.inStore:
+      case WorkStatus.working:
         return [
-          bigButton(tr('外出'), Icons.directions_car, Colors.orange,
-              () => doGoOut(context)),
-          SizedBox(height: 12),
-          bigButton(tr('下班打卡'), Icons.logout, Colors.red,
-              () => doClockOut(context, tr('確定要下班了嗎？'))),
-        ];
-      case WorkStatus.out:
-        return [
-          bigButton(tr('回店'), Icons.storefront, Colors.blue,
-              () => doComeBack(context)),
-          SizedBox(height: 12),
-          bigButton(tr('直接下班'), Icons.logout, Colors.red,
-              () => doClockOut(context, tr('外出中直接下班？'))),
+          bigButton(tr('下班（結束）'), Icons.logout, Colors.red,
+              () => doClockOut(context)),
         ];
       case WorkStatus.off:
         return [
-          Text(tr('今天已下班，辛苦了！'), style: TextStyle(fontSize: 16)),
+          Text(tr('目前已下班，辛苦了！'), style: TextStyle(fontSize: 16)),
           SizedBox(height: 16),
-          bigButton(tr('再上班（新的一輪）'), Icons.login, Colors.green,
+          bigButton(tr('再上班（新的一節）'), Icons.login, Colors.green,
               () => doClockIn(context)),
         ];
     }
@@ -1289,8 +1157,7 @@ class ClockPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = store.statusOf(hostess.id);
-    final current = store.currentDispatch(hostess.id);
-    final todayAtt = store.todayAttendance(hostess.id);
+    final open = store.openAttendance(hostess.id);
     final now = DateTime.now();
 
     return ListView(
@@ -1312,25 +1179,17 @@ class ClockPanel extends StatelessWidget {
                     style: TextStyle(color: Colors.grey)),
                 SizedBox(height: 16),
                 StatusChip(status: status, large: true),
-                if (todayAtt != null) ...[
+                if (open != null) ...[
                   SizedBox(height: 8),
                   Text(
-                    todayAtt.clockOut == null
-                        ? tr('上班 {0}・已上班 {1}', [
-                            fmtTime(todayAtt.clockIn),
-                            fmtDuration(shiftDuration(todayAtt))
-                          ])
-                        : tr('{0} ～ {1}・工時 {2}', [
-                            fmtTime(todayAtt.clockIn),
-                            fmtTime(todayAtt.clockOut!),
-                            fmtDuration(shiftDuration(todayAtt))
-                          ]),
+                    tr('{0}・上班 {1}・已上班 {2}', [
+                      open.place,
+                      fmtTime(open.clockIn),
+                      fmtDuration(shiftDuration(open))
+                    ]),
+                    textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 15),
                   ),
-                ],
-                if (current != null) ...[
-                  SizedBox(height: 4),
-                  Text(tr('前往：{0}（{1} 出發）', [current.place, fmtTime(current.outTime)])),
                 ],
                 SizedBox(height: 20),
                 ...actionButtons(context, status),
@@ -1464,13 +1323,7 @@ class RecordsView extends StatelessWidget {
         .toList()
       ..sort((a, b) => b.clockIn.compareTo(a.clockIn));
 
-    final dispatchCount = store.dispatches
-        .where((d) =>
-            d.hostessId == hostess.id &&
-            inRange(businessDay(d.outTime), monthStart, monthEnd))
-        .length;
-
-    // 本月總工時（只算已下班的班，避免還沒下班的一直累加）
+    // 本月總工時（只算已下班的，避免還沒下班的一直累加）
     var monthTotal = Duration.zero;
     for (final a in atts) {
       if (a.clockOut != null) monthTotal += shiftDuration(a);
@@ -1490,13 +1343,10 @@ class RecordsView extends StatelessWidget {
                 tr('{0} 天', [
                   atts.map((a) => businessDay(a.clockIn)).toSet().length
                 ])),
-            SizedBox(width: 12),
-            statBox(tr('外出'), tr('{0} 次', [dispatchCount]), color: Colors.orange),
-          ],
-        ),
-        SizedBox(height: 8),
-        Row(
-          children: [
+            SizedBox(width: 8),
+            statBox(tr('場次'), tr('{0} 節', [atts.length]),
+                color: Colors.orange),
+            SizedBox(width: 8),
             statBox(tr('總工時'), fmtDuration(monthTotal), color: gold),
           ],
         ),
@@ -1505,9 +1355,7 @@ class RecordsView extends StatelessWidget {
           Text(tr('這個月還沒有出勤紀錄'), style: TextStyle(color: Colors.grey)),
         ...atts.map((a) {
           final day = businessDay(a.clockIn);
-          final ds = store.dispatchesOnDay(hostess.id, day);
           final working = a.clockOut == null;
-          // 第一行：上班 ～ 下班（或上班中）＋ 工時
           final timeText = working
               ? tr('{0} 上班中・已上班 {1}',
                   [fmtTime(a.clockIn), fmtDuration(shiftDuration(a))])
@@ -1516,17 +1364,14 @@ class RecordsView extends StatelessWidget {
                   fmtTime(a.clockOut!),
                   fmtDuration(shiftDuration(a))
                 ]);
-          final outText = ds.isEmpty
-              ? tr('沒有外出')
-              : tr('外出 {0} 次：{1}', [ds.length, ds.map((d) => d.place).join('、')]);
           return Card(
             color: Colors.white,
             margin: EdgeInsets.only(bottom: 8),
             child: ListTile(
-              title: Text(fmtDate(day),
+              leading: Icon(Icons.place, color: Colors.orange),
+              title: Text('${fmtDate(day)}　${a.place}',
                   style: TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text('$timeText\n$outText'),
-              isThreeLine: true,
+              subtitle: Text(timeText),
             ),
           );
         }),
@@ -1627,8 +1472,9 @@ class AdminTodayView extends StatelessWidget {
     };
     int count(WorkStatus s) => statuses.values.where((x) => x == s).length;
     final cameToday = statuses.length - count(WorkStatus.notIn);
-    final todayDispatches =
-        store.dispatches.where((d) => businessDay(d.outTime) == today).length;
+    final todaySessions = store.attendances
+        .where((a) => businessDay(a.clockIn) == today)
+        .length;
 
     final sorted = store.approvedHostesses..sort((a, b) =>
         statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
@@ -1643,57 +1489,51 @@ class AdminTodayView extends StatelessWidget {
           children: [
             statBox(tr('今日上班'), tr('{0} 人', [cameToday]), color: gold),
             SizedBox(width: 8),
-            statBox(tr('在店'), tr('{0} 人', [count(WorkStatus.inStore)]),
+            statBox(tr('工作中'), tr('{0} 人', [count(WorkStatus.working)]),
                 color: Colors.green),
             SizedBox(width: 8),
-            statBox(tr('外出中'), tr('{0} 人', [count(WorkStatus.out)]),
-                color: Colors.orange),
+            statBox(tr('已下班'), tr('{0} 人', [count(WorkStatus.off)]),
+                color: Colors.blueGrey),
           ],
         ),
         SizedBox(height: 8),
         Row(
           children: [
-            statBox(tr('已下班'), tr('{0} 人', [count(WorkStatus.off)]),
-                color: Colors.blueGrey),
+            statBox(tr('未上班'), tr('{0} 人', [count(WorkStatus.notIn)]),
+                color: Colors.grey),
             SizedBox(width: 8),
-            statBox(tr('未到'), tr('{0} 人', [count(WorkStatus.notIn)]), color: Colors.grey),
-            SizedBox(width: 8),
-            statBox(tr('今日外出'), tr('{0} 次', [todayDispatches])),
+            statBox(tr('今日場次'), tr('{0} 節', [todaySessions])),
           ],
         ),
         sectionTitle(tr('每個人目前狀態')),
         ...sorted.map((h) {
           final status = statuses[h.id]!;
-          final att = store.todayAttendance(h.id);
-          final cur = store.currentDispatch(h.id);
-          final n = store.dispatchesOnDay(h.id, today).length;
+          final day = today;
+          final todayAtts = store.attendancesOnDay(h.id, day);
+          final open = store.openAttendance(h.id);
+          // 今日工時合計
+          var total = Duration.zero;
+          for (final a in todayAtts) {
+            total += shiftDuration(a);
+          }
+          final sessions = todayAtts.length;
           String detail;
           switch (status) {
             case WorkStatus.notIn:
-              detail = tr('尚未打卡');
+              detail = tr('尚未上班');
               break;
-            case WorkStatus.inStore:
-              detail = tr('上班 {0}・已上班 {1}・外出 {2} 次{3}', [
-                fmtTime(att!.clockIn),
-                fmtDuration(shiftDuration(att)),
-                n,
-                isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : ''
-              ]);
-              break;
-            case WorkStatus.out:
-              detail = tr('外出中：{0}（{1} 出發）・已上班 {2}', [
-                cur!.place,
-                fmtTime(cur.outTime),
-                fmtDuration(shiftDuration(att!))
+            case WorkStatus.working:
+              detail = tr('工作中：{0}・上班 {1}・已上班 {2}{3}', [
+                open!.place,
+                fmtTime(open.clockIn),
+                fmtDuration(shiftDuration(open)),
+                isOutOfRange(open.inLoc) ? tr('\n⚠ 上班不在店家範圍') : ''
               ]);
               break;
             case WorkStatus.off:
-              detail = tr('{0} ～ {1}・工時 {2}・外出 {3} 次{4}', [
-                fmtTime(att!.clockIn),
-                fmtTime(att.clockOut!),
-                fmtDuration(shiftDuration(att)),
-                n,
-                isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : ''
+              detail = tr('今日 {0} 節・工時合計 {1}', [
+                sessions,
+                fmtDuration(total),
               ]);
               break;
           }
@@ -1778,9 +1618,12 @@ class _AdminStatsViewState extends State<AdminStatsView> {
     final atts = store.attendances
         .where((a) => inRange(businessDay(a.clockIn), start, end))
         .toList();
-    final ds = store.dispatches
-        .where((d) => inRange(businessDay(d.outTime), start, end))
-        .toList();
+
+    // 區間總工時（只算已下班）
+    var rangeTotal = Duration.zero;
+    for (final a in atts) {
+      if (a.clockOut != null) rangeTotal += shiftDuration(a);
+    }
 
     // 每天上班人數（新的在上面）
     final days = <DateTime>[];
@@ -1804,22 +1647,24 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         dailyCount.values.fold<int>(0, (s, n) => s + n);
     final average = days.isEmpty ? 0 : totalPeopleDays / days.length;
 
-    // 每個人：出勤天數 = 不重複的天數
+    // 每個人：出勤天數（不重複）＋ 工時合計
     final personal = store.approvedHostesses.map((h) {
-      final dayCount = atts
-          .where((a) => a.hostessId == h.id)
-          .map((a) => businessDay(a.clockIn))
-          .toSet()
-          .length;
-      final outCount = ds.where((d) => d.hostessId == h.id).length;
-      return (name: h.name, days: dayCount, outs: outCount);
+      final mine = atts.where((a) => a.hostessId == h.id).toList();
+      final dayCount =
+          mine.map((a) => businessDay(a.clockIn)).toSet().length;
+      var dur = Duration.zero;
+      for (final a in mine) {
+        if (a.clockOut != null) dur += shiftDuration(a);
+      }
+      return (name: h.name, days: dayCount, dur: dur);
     }).toList()
-      ..sort((a, b) => b.days.compareTo(a.days));
+      ..sort((a, b) => b.dur.compareTo(a.dur));
 
-    // 外出地點
+    // 工作地點次數
     final placeCount = <String, int>{};
-    for (final d in ds) {
-      placeCount[d.place] = (placeCount[d.place] ?? 0) + 1;
+    for (final a in atts) {
+      if (a.place.isEmpty) continue;
+      placeCount[a.place] = (placeCount[a.place] ?? 0) + 1;
     }
     final places = placeCount.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -1840,11 +1685,12 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         SizedBox(height: 12),
         Row(
           children: [
-            statBox(tr('出勤人次'), '${atts.length}', color: gold),
+            statBox(tr('總場次'), tr('{0} 節', [atts.length]), color: gold),
             SizedBox(width: 8),
             statBox(tr('平均每天'), average.toStringAsFixed(1)),
             SizedBox(width: 8),
-            statBox(tr('外出次數'), '${ds.length}', color: Colors.orange),
+            statBox(tr('總工時'), fmtDuration(rangeTotal),
+                color: Colors.orange),
           ],
         ),
 
@@ -1898,7 +1744,8 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.grey))),
                       Expanded(
-                          child: Text(tr('外出'),
+                          flex: 2,
+                          child: Text(tr('工時'),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.grey))),
                     ],
@@ -1909,14 +1756,15 @@ class _AdminStatsViewState extends State<AdminStatsView> {
               ...personal.map((p) => ListTile(
                     title: Text(p.name),
                     trailing: SizedBox(
-                      width: 140,
+                      width: 160,
                       child: Row(
                         children: [
                           Expanded(
                               child: Text(tr('{0} 天', [p.days]),
                                   textAlign: TextAlign.center)),
                           Expanded(
-                              child: Text(tr('{0} 次', [p.outs]),
+                              flex: 2,
+                              child: Text(fmtDuration(p.dur),
                                   textAlign: TextAlign.center)),
                         ],
                       ),
@@ -1926,13 +1774,13 @@ class _AdminStatsViewState extends State<AdminStatsView> {
           ),
         ),
 
-        sectionTitle(tr('外出地點')),
+        sectionTitle(tr('工作地點')),
         Card(
           color: Colors.white,
           child: places.isEmpty
               ? Padding(
                   padding: EdgeInsets.all(16),
-                  child: Text(tr('沒有外出紀錄'), style: TextStyle(color: Colors.grey)),
+                  child: Text(tr('沒有紀錄'), style: TextStyle(color: Colors.grey)),
                 )
               : Column(
                   children: places
@@ -2806,6 +2654,54 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
 const Map<String, String> thaiText = {
   '設定':
       'ตั้งค่า',
+  '未上班':
+      'ยังไม่เข้างาน',
+  '工作中':
+      'กำลังทำงาน',
+  '上班：{0}':
+      'เข้างาน：{0}',
+  '下班':
+      'เลิกงาน',
+  '上班成功：{0} {1}':
+      'เข้างานสำเร็จ：{0} {1}',
+  '上班（選地點開始）':
+      'เข้างาน（เลือกสถานที่เพื่อเริ่ม）',
+  '下班（結束）':
+      'เลิกงาน（จบ）',
+  '確定要下班結束了嗎？':
+      'ต้องการเลิกงานใช่ไหม？',
+  '下班成功，辛苦了！{0}':
+      'เลิกงานสำเร็จ ขอบคุณที่ทำงานหนักนะ！{0}',
+  '目前已下班，辛苦了！':
+      'ตอนนี้เลิกงานแล้ว ขอบคุณที่ทำงานหนักนะ！',
+  '再上班（新的一節）':
+      'เข้างานอีกครั้ง（รอบใหม่）',
+  '{0}・上班 {1}・已上班 {2}':
+      '{0}・เข้างาน {1}・ทำงานแล้ว {2}',
+  '{0} 節':
+      '{0} รอบ',
+  '今日場次':
+      'รอบวันนี้',
+  '尚未上班':
+      'ยังไม่เข้างาน',
+  '工作中：{0}・上班 {1}・已上班 {2}{3}':
+      'กำลังทำงาน：{0}・เข้างาน {1}・ทำงานแล้ว {2}{3}',
+  '\n⚠ 上班不在店家範圍':
+      '\n⚠ เข้างานนอกบริเวณร้าน',
+  '今日 {0} 節・工時合計 {1}':
+      'วันนี้ {0} รอบ・ชั่วโมงรวม {1}',
+  '場次':
+      'รอบ',
+  '總場次':
+      'รอบทั้งหมด',
+  '工作地點':
+      'สถานที่ทำงาน',
+  '沒有紀錄':
+      'ไม่มีบันทึก',
+  '工時':
+      'ชั่วโมงทำงาน',
+  '新增':
+      'เพิ่ม',
   '{0} 小時 {1} 分':
       '{0} ชม. {1} น.',
   '{0} 分':
