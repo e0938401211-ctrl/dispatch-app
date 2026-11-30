@@ -188,6 +188,21 @@ class StartupGate extends StatelessWidget {
 // ===================================================
 String two(int n) => n.toString().padLeft(2, '0');
 String fmtTime(DateTime t) => '${two(t.hour)}:${two(t.minute)}';
+
+// 把一段時間長度變成「X 小時 Y 分」
+String fmtDuration(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes % 60;
+  if (h <= 0) return tr('{0} 分', [m]);
+  return tr('{0} 小時 {1} 分', [h, m]);
+}
+
+// 一次上班的工時（還沒下班就算到現在）
+Duration shiftDuration(Attendance a) {
+  final end = a.clockOut ?? DateTime.now();
+  final diff = end.difference(a.clockIn);
+  return diff.isNegative ? Duration.zero : diff;
+}
 const List<String> weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 const List<String> thaiWeekdays = ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'];
 String fmtDate(DateTime d) => lang == 'th'
@@ -1275,6 +1290,7 @@ class ClockPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final status = store.statusOf(hostess.id);
     final current = store.currentDispatch(hostess.id);
+    final todayAtt = store.todayAttendance(hostess.id);
     final now = DateTime.now();
 
     return ListView(
@@ -1296,8 +1312,24 @@ class ClockPanel extends StatelessWidget {
                     style: TextStyle(color: Colors.grey)),
                 SizedBox(height: 16),
                 StatusChip(status: status, large: true),
-                if (current != null) ...[
+                if (todayAtt != null) ...[
                   SizedBox(height: 8),
+                  Text(
+                    todayAtt.clockOut == null
+                        ? tr('上班 {0}・已上班 {1}', [
+                            fmtTime(todayAtt.clockIn),
+                            fmtDuration(shiftDuration(todayAtt))
+                          ])
+                        : tr('{0} ～ {1}・工時 {2}', [
+                            fmtTime(todayAtt.clockIn),
+                            fmtTime(todayAtt.clockOut!),
+                            fmtDuration(shiftDuration(todayAtt))
+                          ]),
+                    style: TextStyle(fontSize: 15),
+                  ),
+                ],
+                if (current != null) ...[
+                  SizedBox(height: 4),
                   Text(tr('前往：{0}（{1} 出發）', [current.place, fmtTime(current.outTime)])),
                 ],
                 SizedBox(height: 20),
@@ -1438,6 +1470,12 @@ class RecordsView extends StatelessWidget {
             inRange(businessDay(d.outTime), monthStart, monthEnd))
         .length;
 
+    // 本月總工時（只算已下班的班，避免還沒下班的一直累加）
+    var monthTotal = Duration.zero;
+    for (final a in atts) {
+      if (a.clockOut != null) monthTotal += shiftDuration(a);
+    }
+
     return ListView(
       padding: EdgeInsets.all(16),
       children: [
@@ -1456,14 +1494,28 @@ class RecordsView extends StatelessWidget {
             statBox(tr('外出'), tr('{0} 次', [dispatchCount]), color: Colors.orange),
           ],
         ),
+        SizedBox(height: 8),
+        Row(
+          children: [
+            statBox(tr('總工時'), fmtDuration(monthTotal), color: gold),
+          ],
+        ),
         sectionTitle(tr('出勤明細')),
         if (atts.isEmpty)
           Text(tr('這個月還沒有出勤紀錄'), style: TextStyle(color: Colors.grey)),
         ...atts.map((a) {
           final day = businessDay(a.clockIn);
           final ds = store.dispatchesOnDay(hostess.id, day);
-          final timeText =
-              '${fmtTime(a.clockIn)} ～ ${a.clockOut == null ? tr('上班中') : fmtTime(a.clockOut!)}';
+          final working = a.clockOut == null;
+          // 第一行：上班 ～ 下班（或上班中）＋ 工時
+          final timeText = working
+              ? tr('{0} 上班中・已上班 {1}',
+                  [fmtTime(a.clockIn), fmtDuration(shiftDuration(a))])
+              : tr('{0} ～ {1}・工時 {2}', [
+                  fmtTime(a.clockIn),
+                  fmtTime(a.clockOut!),
+                  fmtDuration(shiftDuration(a))
+                ]);
           final outText = ds.isEmpty
               ? tr('沒有外出')
               : tr('外出 {0} 次：{1}', [ds.length, ds.map((d) => d.place).join('、')]);
@@ -1621,14 +1673,28 @@ class AdminTodayView extends StatelessWidget {
               detail = tr('尚未打卡');
               break;
             case WorkStatus.inStore:
-              detail = tr('上班 {0}・外出 {1} 次{2}', [fmtTime(att!.clockIn), n, isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : '']);
+              detail = tr('上班 {0}・已上班 {1}・外出 {2} 次{3}', [
+                fmtTime(att!.clockIn),
+                fmtDuration(shiftDuration(att)),
+                n,
+                isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : ''
+              ]);
               break;
             case WorkStatus.out:
-              detail = tr('外出中：{0}（{1} 出發）', [cur!.place, fmtTime(cur.outTime)]);
+              detail = tr('外出中：{0}（{1} 出發）・已上班 {2}', [
+                cur!.place,
+                fmtTime(cur.outTime),
+                fmtDuration(shiftDuration(att!))
+              ]);
               break;
             case WorkStatus.off:
-              detail =
-                  tr('{0} ～ {1}・外出 {2} 次{3}', [fmtTime(att!.clockIn), fmtTime(att.clockOut!), n, isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : '']);
+              detail = tr('{0} ～ {1}・工時 {2}・外出 {3} 次{4}', [
+                fmtTime(att!.clockIn),
+                fmtTime(att.clockOut!),
+                fmtDuration(shiftDuration(att)),
+                n,
+                isOutOfRange(att.inLoc) ? tr('\n⚠ 上班打卡不在店家範圍') : ''
+              ]);
               break;
           }
           return Card(
@@ -2740,6 +2806,24 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
 const Map<String, String> thaiText = {
   '設定':
       'ตั้งค่า',
+  '{0} 小時 {1} 分':
+      '{0} ชม. {1} น.',
+  '{0} 分':
+      '{0} น.',
+  '總工時':
+      'ชั่วโมงทำงานรวม',
+  '{0} 上班中・已上班 {1}':
+      '{0} กำลังทำงาน・ทำงานแล้ว {1}',
+  '{0} ～ {1}・工時 {2}':
+      '{0} ～ {1}・ชั่วโมงทำงาน {2}',
+  '上班 {0}・已上班 {1}':
+      'เข้างาน {0}・ทำงานแล้ว {1}',
+  '上班 {0}・已上班 {1}・外出 {2} 次{3}':
+      'เข้างาน {0}・ทำงานแล้ว {1}・ออกนอกร้าน {2} ครั้ง{3}',
+  '外出中：{0}（{1} 出發）・已上班 {2}':
+      'ออกนอกร้าน：{0}（ออกเดินทาง {1}）・ทำงานแล้ว {2}',
+  '{0} ～ {1}・工時 {2}・外出 {3} 次{4}':
+      '{0} ～ {1}・ชั่วโมงทำงาน {2}・ออกนอกร้าน {3} ครั้ง{4}',
   '還沒有外出地點，請管理員先設定':
       'ยังไม่มีสถานที่ออกนอกร้าน กรุณาให้ผู้ดูแลตั้งค่าก่อน',
   '請選擇外出地點':
