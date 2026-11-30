@@ -429,7 +429,17 @@ class TimelineEvent {
 class AppStore extends ChangeNotifier {
   List<Hostess> hostesses = [];
   List<Attendance> attendances = [];
-  List<String> commonPlaces = [];
+  List<String> commonPlaces = []; // 中文地點名
+  Map<String, String> placeThai = {}; // 中文名 -> 泰文名
+
+  // 依目前語言顯示地點名稱（泰文模式且有泰文名就顯示泰文）
+  String placeLabel(String zh) {
+    if (lang == 'th') {
+      final th = placeThai[zh];
+      if (th != null && th.isNotEmpty) return th;
+    }
+    return zh;
+  }
 
   // ---------- 店家位置設定（管理員設定） ----------
   double? storeLat;
@@ -510,6 +520,7 @@ class AppStore extends ChangeNotifier {
         radius = (m['radius'] as num?)?.toDouble() ?? 100;
         requireInRange = (m['requireInRange'] ?? true) as bool;
         commonPlaces = List<String>.from(m['places'] ?? const []);
+        placeThai = Map<String, String>.from(m['placesThai'] ?? const {});
       } else {
         // 第一次使用：建立預設設定
         _db.doc('settings/store').set({
@@ -586,7 +597,7 @@ class AppStore extends ChangeNotifier {
   List<TimelineEvent> eventsOnDay(String hostessId, DateTime day) {
     final events = <TimelineEvent>[];
     for (final a in attendancesOnDay(hostessId, day)) {
-      events.add(TimelineEvent(a.clockIn, tr('上班：{0}', [a.place]),
+      events.add(TimelineEvent(a.clockIn, tr('上班：{0}', [placeLabel(a.place)]),
           Icons.login, Colors.green, a.inLoc));
       if (a.clockOut != null) {
         events.add(TimelineEvent(
@@ -637,26 +648,45 @@ class AppStore extends ChangeNotifier {
   }
 
   // ---------- 外出地點清單（管理員維護）----------
-  bool addPlace(String name) {
+  bool addPlace(String name, String thai) {
     final n = name.trim();
     if (n.isEmpty || commonPlaces.contains(n)) return false;
+    final thaiMap = {...placeThai};
+    if (thai.trim().isNotEmpty) thaiMap[n] = thai.trim();
     _db.doc('settings/store').set(
-        {'places': [...commonPlaces, n]}, SetOptions(merge: true));
+        {'places': [...commonPlaces, n], 'placesThai': thaiMap},
+        SetOptions(merge: true));
     return true;
   }
 
-  bool renamePlace(int index, String newName) {
+  bool renamePlace(int index, String newName, String thai) {
     final n = newName.trim();
-    if (n.isEmpty || commonPlaces.contains(n)) return false;
+    final old = commonPlaces[index];
+    // 名稱不可與「其他」地點重複（跟自己同名可以，代表只改泰文）
+    if (n.isEmpty ||
+        (n != old && commonPlaces.contains(n))) {
+      return false;
+    }
     final list = [...commonPlaces];
     list[index] = n;
-    _db.doc('settings/store').set({'places': list}, SetOptions(merge: true));
+    final thaiMap = {...placeThai};
+    thaiMap.remove(old); // 中文名改了，舊的泰文對應要搬過來
+    if (thai.trim().isNotEmpty) {
+      thaiMap[n] = thai.trim();
+    } else {
+      thaiMap.remove(n);
+    }
+    _db.doc('settings/store').set(
+        {'places': list, 'placesThai': thaiMap}, SetOptions(merge: true));
     return true;
   }
 
   void removePlace(int index) {
+    final old = commonPlaces[index];
     final list = [...commonPlaces]..removeAt(index);
-    _db.doc('settings/store').set({'places': list}, SetOptions(merge: true));
+    final thaiMap = {...placeThai}..remove(old);
+    _db.doc('settings/store').set(
+        {'places': list, 'placesThai': thaiMap}, SetOptions(merge: true));
   }
 
   // ---------- 名單管理 ----------
@@ -1183,7 +1213,7 @@ class ClockPanel extends StatelessWidget {
                   SizedBox(height: 8),
                   Text(
                     tr('{0}・上班 {1}・已上班 {2}', [
-                      open.place,
+                      store.placeLabel(open.place),
                       fmtTime(open.clockIn),
                       fmtDuration(shiftDuration(open))
                     ]),
@@ -1230,7 +1260,7 @@ class _PlaceDialogState extends State<PlaceDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: places.map((p) {
                   return RadioListTile<String>(
-                    title: Text(p),
+                    title: Text(store.placeLabel(p)),
                     value: p,
                     groupValue: selected,
                     contentPadding: EdgeInsets.zero,
@@ -1369,7 +1399,7 @@ class RecordsView extends StatelessWidget {
             margin: EdgeInsets.only(bottom: 8),
             child: ListTile(
               leading: Icon(Icons.place, color: Colors.orange),
-              title: Text('${fmtDate(day)}　${a.place}',
+              title: Text('${fmtDate(day)}　${store.placeLabel(a.place)}',
                   style: TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(timeText),
             ),
@@ -1524,7 +1554,7 @@ class AdminTodayView extends StatelessWidget {
               break;
             case WorkStatus.working:
               detail = tr('工作中：{0}・上班 {1}・已上班 {2}{3}', [
-                open!.place,
+                store.placeLabel(open!.place),
                 fmtTime(open.clockIn),
                 fmtDuration(shiftDuration(open)),
                 isOutOfRange(open.inLoc) ? tr('\n⚠ 上班不在店家範圍') : ''
@@ -1787,7 +1817,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                       .map((e) => ListTile(
                             leading: Icon(Icons.place,
                                 color: Colors.orange),
-                            title: Text(e.key),
+                            title: Text(store.placeLabel(e.key)),
                             trailing: Text(tr('{0} 次', [e.value]),
                                 style: TextStyle(fontSize: 16)),
                           ))
@@ -2552,6 +2582,12 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(Icons.place, color: Colors.orange),
                             title: Text(name),
+                            subtitle: (store.placeThai[name] ?? '').isEmpty
+                                ? Text(tr('尚未設定泰文名'),
+                                    style: TextStyle(
+                                        color: Colors.redAccent, fontSize: 12))
+                                : Text('🇹🇭 ${store.placeThai[name]}',
+                                    style: TextStyle(fontSize: 12)),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -2590,8 +2626,10 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 
 // 新增／改名外出地點（index 為 null 代表新增）
 Future<void> editPlaceDialog(BuildContext context, int? index) async {
-  final controller = TextEditingController(
-      text: index == null ? '' : store.commonPlaces[index]);
+  final zhName = index == null ? '' : store.commonPlaces[index];
+  final controller = TextEditingController(text: zhName);
+  final thaiController =
+      TextEditingController(text: index == null ? '' : (store.placeThai[zhName] ?? ''));
   String? error;
 
   await showDialog(
@@ -2606,7 +2644,16 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
               controller: controller,
               autofocus: true,
               decoration: InputDecoration(
-                labelText: tr('地點名稱'),
+                labelText: tr('地點名稱（中文）'),
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            SizedBox(height: 8),
+            TextField(
+              controller: thaiController,
+              decoration: InputDecoration(
+                labelText: tr('泰文名稱（給泰國小姐看）'),
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
@@ -2626,13 +2673,14 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
           TextButton(
             onPressed: () {
               final name = controller.text.trim();
+              final thai = thaiController.text.trim();
               if (name.isEmpty) {
                 setDialogState(() => error = tr('請輸入地點名稱'));
                 return;
               }
               final ok = index == null
-                  ? store.addPlace(name)
-                  : store.renamePlace(index, name);
+                  ? store.addPlace(name, thai)
+                  : store.renamePlace(index, name, thai);
               if (!ok) {
                 setDialogState(() => error = tr('這個地點已經在清單裡了'));
                 return;
@@ -2654,6 +2702,12 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
 const Map<String, String> thaiText = {
   '設定':
       'ตั้งค่า',
+  '尚未設定泰文名':
+      'ยังไม่ได้ตั้งชื่อภาษาไทย',
+  '地點名稱（中文）':
+      'ชื่อสถานที่（จีน）',
+  '泰文名稱（給泰國小姐看）':
+      'ชื่อภาษาไทย（สำหรับพนักงานไทย）',
   '未上班':
       'ยังไม่เข้างาน',
   '工作中':
