@@ -1176,17 +1176,28 @@ class PlaceDialog extends StatefulWidget {
 }
 
 class _PlaceDialogState extends State<PlaceDialog> {
-  String? selected;
-  final otherController = TextEditingController();
+  final placeController = TextEditingController();
 
   @override
   void dispose() {
-    otherController.dispose();
+    placeController.dispose();
     super.dispose();
+  }
+
+  void submit() {
+    final typed = placeController.text.trim();
+    if (typed.isEmpty) {
+      toast(context, tr('請輸入外出地點'));
+      return;
+    }
+    Navigator.pop(context, typed);
   }
 
   @override
   Widget build(BuildContext context) {
+    // 最近去過的地點，點一下就自動填入，不用重打
+    final recent = store.commonPlaces.reversed.take(6).toList();
+
     return AlertDialog(
       title: Text(tr('要去哪裡？')),
       content: SingleChildScrollView(
@@ -1194,30 +1205,36 @@ class _PlaceDialogState extends State<PlaceDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: store.commonPlaces.map((p) {
-                return ChoiceChip(
-                  label: Text(p),
-                  selected: selected == p,
-                  onSelected: (_) => setState(() {
-                    selected = p;
-                    otherController.clear();
-                  }),
-                );
-              }).toList(),
-            ),
-            SizedBox(height: 16),
             TextField(
-              controller: otherController,
+              controller: placeController,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => submit(),
               decoration: InputDecoration(
-                labelText: tr('或輸入其他地點'),
+                labelText: tr('外出地點'),
+                hintText: tr('請輸入地點'),
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
-              onChanged: (_) => setState(() => selected = null),
             ),
+            if (recent.isNotEmpty) ...[
+              SizedBox(height: 12),
+              Text(tr('最近去過'),
+                  style: TextStyle(color: Colors.grey, fontSize: 13)),
+              SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: recent.map((p) {
+                  return ActionChip(
+                    label: Text(p),
+                    onPressed: () => setState(() {
+                      placeController.text = p;
+                    }),
+                  );
+                }).toList(),
+              ),
+            ],
           ],
         ),
       ),
@@ -1227,10 +1244,7 @@ class _PlaceDialogState extends State<PlaceDialog> {
           child: Text(tr('取消')),
         ),
         TextButton(
-          onPressed: () {
-            final typed = otherController.text.trim();
-            Navigator.pop(context, typed.isNotEmpty ? typed : selected);
-          },
+          onPressed: submit,
           child: Text(tr('出發')),
         ),
       ],
@@ -2288,6 +2302,12 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 // 要改泰文翻譯就改這裡，左邊的中文不要動
 // ===================================================
 const Map<String, String> thaiText = {
+  '請輸入外出地點':
+      'กรุณากรอกสถานที่ออกนอกร้าน',
+  '請輸入地點':
+      'กรุณากรอกสถานที่',
+  '最近去過':
+      'ไปล่าสุด',
   '取消':
       'ยกเลิก',
   '確定':
