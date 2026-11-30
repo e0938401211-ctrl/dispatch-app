@@ -465,7 +465,9 @@ class AppStore extends ChangeNotifier {
 
   // ---------- 打卡動作 ----------
   void clockIn(String hostessId, {LocationPoint? loc}) {
-    if (todayAttendance(hostessId) != null) return;
+    // 只有「還在上班中（尚未下班）」才擋；已下班可以再上一輪
+    final last = todayAttendance(hostessId);
+    if (last != null && last.clockOut == null) return;
     attendances.add(Attendance(
         hostessId: hostessId, clockIn: DateTime.now(), inLoc: loc));
     notifyListeners();
@@ -1121,6 +1123,9 @@ class ClockPanel extends StatelessWidget {
       case WorkStatus.off:
         return [
           Text(tr('今天已下班，辛苦了！'), style: TextStyle(fontSize: 16)),
+          SizedBox(height: 16),
+          bigButton(tr('再上班（新的一輪）'), Icons.login, Colors.green,
+              () => doClockIn(context)),
         ];
     }
   }
@@ -1330,7 +1335,11 @@ class RecordsView extends StatelessWidget {
         SizedBox(height: 8),
         Row(
           children: [
-            statBox(tr('出勤'), tr('{0} 天', [atts.length])),
+            statBox(
+                tr('出勤'),
+                tr('{0} 天', [
+                  atts.map((a) => businessDay(a.clockIn)).toSet().length
+                ])),
             SizedBox(width: 12),
             statBox(tr('外出'), tr('{0} 次', [dispatchCount]), color: Colors.orange),
           ],
@@ -1599,17 +1608,28 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         d = DateTime(d.year, d.month, d.day - 1)) {
       days.add(d);
     }
+    // 每天上班「人數」= 當天不重複的人數（同一人上兩輪只算一人）
     final dailyCount = {
       for (final d in days)
-        d: atts.where((a) => businessDay(a.clockIn) == d).length,
+        d: atts
+            .where((a) => businessDay(a.clockIn) == d)
+            .map((a) => a.hostessId)
+            .toSet()
+            .length,
     };
     final maxCount =
         store.approvedHostesses.isEmpty ? 1 : store.approvedHostesses.length;
-    final average = days.isEmpty ? 0 : atts.length / days.length;
+    final totalPeopleDays =
+        dailyCount.values.fold<int>(0, (s, n) => s + n);
+    final average = days.isEmpty ? 0 : totalPeopleDays / days.length;
 
-    // 每個人
+    // 每個人：出勤天數 = 不重複的天數
     final personal = store.approvedHostesses.map((h) {
-      final dayCount = atts.where((a) => a.hostessId == h.id).length;
+      final dayCount = atts
+          .where((a) => a.hostessId == h.id)
+          .map((a) => businessDay(a.clockIn))
+          .toSet()
+          .length;
       final outCount = ds.where((d) => d.hostessId == h.id).length;
       return (name: h.name, days: dayCount, outs: outCount);
     }).toList()
@@ -2302,6 +2322,8 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
 // 要改泰文翻譯就改這裡，左邊的中文不要動
 // ===================================================
 const Map<String, String> thaiText = {
+  '再上班（新的一輪）':
+      'เข้างานอีกครั้ง（รอบใหม่）',
   '請輸入外出地點':
       'กรุณากรอกสถานที่ออกนอกร้าน',
   '請輸入地點':
