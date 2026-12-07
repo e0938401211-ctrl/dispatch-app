@@ -50,8 +50,7 @@ Future<void> main() async {
   // App Check：擋掉非本 App 的連線（reCAPTCHA v3）
   try {
     await FirebaseAppCheck.instance.activate(
-      webProvider: ReCaptchaV3Provider(
-          '6Ld8kEEuAAAAAFlP2erlBkySjxZ891ijefM6V_jy'),
+      webRecaptchaSiteKey: '6Ld8kEEuAAAAAFlP2erlBkySjxZ891ijefM6V_jy',
     );
   } catch (_) {}
   store.start(); // 連上雲端資料庫，開始即時同步
