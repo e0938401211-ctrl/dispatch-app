@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -46,6 +47,13 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await loadLanguage(); // 讀取上次選的語言
   await Firebase.initializeApp(options: firebaseOptions);
+  // App Check：擋掉非本 App 的連線（reCAPTCHA v3）
+  try {
+    await FirebaseAppCheck.instance.activate(
+      webProvider: ReCaptchaV3Provider(
+          '6Ld8kEEuAAAAAFlP2erlBkySjxZ891ijefM6V_jy'),
+    );
+  } catch (_) {}
   store.start(); // 連上雲端資料庫，開始即時同步
   runApp(MyApp());
 }
