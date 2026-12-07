@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:http/http.dart' as http;
 
 // Firebase 專案設定（金爵國際 jinjue-bb2e4）
 const firebaseOptions = FirebaseOptions(
@@ -210,6 +211,31 @@ String fmtDuration(Duration d) {
   final m = d.inMinutes % 60;
   if (h <= 0) return tr('{0} 分', [m]);
   return tr('{0} 小時 {1} 分', [h, m]);
+}
+
+// 固定中文版（給 Discord 通知用，不跟著小姐的語言跑）
+String fmtDurationZh(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes % 60;
+  return h <= 0 ? '$m 分' : '$h 小時 $m 分';
+}
+
+// ===================================================
+// 打卡時發通知到管理員的 Discord（webhook）
+// 要換頻道就換下面這串網址
+// ===================================================
+const discordWebhook =
+    'https://discord.com/api/webhooks/1579510323335929987/zKYm7yzB5SKWqfle33XvZuIwMmdfEos7lgtrK84ObodzRXchdZFmwcxSG1fHXwA6rp3c';
+
+Future<void> sendDiscordNotify(String message) async {
+  if (discordWebhook.isEmpty) return;
+  try {
+    await http.post(
+      Uri.parse(discordWebhook),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'content': message}),
+    );
+  } catch (_) {}
 }
 
 // 一次上班的工時（還沒下班就算到現在）
@@ -1234,17 +1260,29 @@ class ClockPanel extends StatelessWidget {
     final loc = await locate(context);
     if (!context.mounted) return;
     store.clockIn(hostess.id, '', loc: loc);
-    toast(context,
-        tr('上班成功 {0}{1}', [fmtTime(DateTime.now()), savedText(loc)]));
+    final now = DateTime.now();
+    toast(context, tr('上班成功 {0}{1}', [fmtTime(now), savedText(loc)]));
+    // 通知管理員（Discord）—— 固定中文，給管理員看
+    var extra = '';
+    if (loc != null && store.hasStoreLocation) {
+      final d = store.distanceToStore(loc);
+      if (d != null) extra = '　距離店家 ${d.round()} 公尺';
+    }
+    sendDiscordNotify('🟢 ${hostess.name} 上班　${fmtTime(now)}$extra');
   }
 
   Future<void> doClockOut(BuildContext context) async {
     final ok = await confirmDialog(context, tr('下班'), tr('確定要下班結束了嗎？'));
     if (!ok || !context.mounted) return;
+    final open = store.openAttendance(hostess.id); // 先抓本節，算工時
     final loc = await locate(context);
     if (!context.mounted) return;
     store.clockOut(hostess.id, loc: loc);
+    final now = DateTime.now();
     toast(context, tr('下班成功，辛苦了！{0}', [savedText(loc)]));
+    final dur = open != null ? now.difference(open.clockIn) : Duration.zero;
+    sendDiscordNotify(
+        '🔴 ${hostess.name} 下班　${fmtTime(now)}　工時 ${fmtDurationZh(dur)}');
   }
 
   List<Widget> actionButtons(BuildContext context, WorkStatus status) {
