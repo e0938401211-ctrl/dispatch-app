@@ -574,30 +574,35 @@ class AppStore extends ChangeNotifier {
     return null;
   }
 
-  // 今天（營業日）的上班紀錄
+  // 今天（營業日）最新的那一節（依上班時間取最晚，不受資料順序影響）
   Attendance? todayAttendance(String hostessId) {
     final today = businessDay(DateTime.now());
     Attendance? result;
     for (final a in attendances) {
       if (a.hostessId == hostessId && businessDay(a.clockIn) == today) {
-        result = a;
+        if (result == null || a.clockIn.isAfter(result.clockIn)) result = a;
       }
     }
     return result;
   }
 
-  // 目前還在工作中的那一節（尚未下班）
+  // 目前還在工作中的那一節（今天任何一節尚未下班的）
   Attendance? openAttendance(String hostessId) {
-    final att = todayAttendance(hostessId);
-    if (att != null && att.clockOut == null) return att;
+    final today = businessDay(DateTime.now());
+    for (final a in attendances) {
+      if (a.hostessId == hostessId &&
+          businessDay(a.clockIn) == today &&
+          a.clockOut == null) {
+        return a;
+      }
+    }
     return null;
   }
 
   WorkStatus statusOf(String hostessId) {
-    final att = todayAttendance(hostessId);
-    if (att == null) return WorkStatus.notIn;
-    if (att.clockOut == null) return WorkStatus.working;
-    return WorkStatus.off;
+    if (openAttendance(hostessId) != null) return WorkStatus.working;
+    if (todayAttendance(hostessId) != null) return WorkStatus.off;
+    return WorkStatus.notIn;
   }
 
   // 某人某天的所有上班紀錄（每一節）
