@@ -1794,10 +1794,10 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         .where((a) => inRange(businessDay(a.clockIn), start, end))
         .toList();
 
-    // 區間總工時（只算已下班）
+    // 區間總工時（工作中的也算，算到現在，跟「今日」頁一致）
     var rangeTotal = Duration.zero;
     for (final a in atts) {
-      if (a.clockOut != null) rangeTotal += shiftDuration(a);
+      rangeTotal += shiftDuration(a);
     }
 
     // 每天上班人數（新的在上面）
@@ -1829,7 +1829,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
           mine.map((a) => businessDay(a.clockIn)).toSet().length;
       var dur = Duration.zero;
       for (final a in mine) {
-        if (a.clockOut != null) dur += shiftDuration(a);
+        dur += shiftDuration(a);
       }
       return (name: h.name, days: dayCount, dur: dur);
     }).toList()
