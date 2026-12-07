@@ -227,15 +227,20 @@ String fmtDurationZh(Duration d) {
 const discordWebhook =
     'https://discord.com/api/webhooks/1579510323335929987/zKYm7yzB5SKWqfle33XvZuIwMmdfEos7lgtrK84ObodzRXchdZFmwcxSG1fHXwA6rp3c';
 
-Future<void> sendDiscordNotify(String message) async {
-  if (discordWebhook.isEmpty) return;
+// 回傳空字串＝成功；否則回傳失敗原因（給測試按鈕顯示用）
+Future<String> sendDiscordNotify(String message) async {
+  if (discordWebhook.isEmpty) return '沒有設定 Discord 網址';
   try {
-    await http.post(
+    final resp = await http.post(
       Uri.parse(discordWebhook),
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode({'content': message}),
     );
-  } catch (_) {}
+    if (resp.statusCode >= 200 && resp.statusCode < 300) return '';
+    return 'HTTP ${resp.statusCode}：${resp.body}';
+  } catch (e) {
+    return '連線失敗（可能被瀏覽器 CORS 擋住）：$e';
+  }
 }
 
 // 一次上班的工時（還沒下班就算到現在）
@@ -1268,7 +1273,8 @@ class ClockPanel extends StatelessWidget {
       final d = store.distanceToStore(loc);
       if (d != null) extra = '　距離店家 ${d.round()} 公尺';
     }
-    sendDiscordNotify('🟢 ${hostess.name} 上班　${fmtTime(now)}$extra');
+    final err = await sendDiscordNotify('🟢 ${hostess.name} 上班　${fmtTime(now)}$extra');
+    if (err.isNotEmpty && context.mounted) toast(context, 'Discord 通知失敗：$err');
   }
 
   Future<void> doClockOut(BuildContext context) async {
@@ -1281,8 +1287,9 @@ class ClockPanel extends StatelessWidget {
     final now = DateTime.now();
     toast(context, tr('下班成功，辛苦了！{0}', [savedText(loc)]));
     final dur = open != null ? now.difference(open.clockIn) : Duration.zero;
-    sendDiscordNotify(
+    final err = await sendDiscordNotify(
         '🔴 ${hostess.name} 下班　${fmtTime(now)}　工時 ${fmtDurationZh(dur)}');
+    if (err.isNotEmpty && context.mounted) toast(context, 'Discord 通知失敗：$err');
   }
 
   List<Widget> actionButtons(BuildContext context, WorkStatus status) {
@@ -2663,6 +2670,46 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
               ),
               child: Text(tr('儲存設定'),
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+          ),
+
+          SizedBox(height: 16),
+          // 測試 Discord 通知：按一下直接發一則測試訊息，並把結果顯示出來
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: OutlinedButton.icon(
+              icon: Icon(Icons.notifications_active, color: gold),
+              label: Text('測試 Discord 通知',
+                  style: TextStyle(
+                      color: gold,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: Colors.black,
+                side: BorderSide(color: gold),
+              ),
+              onPressed: () async {
+                final t = fmtTime(DateTime.now());
+                final err =
+                    await sendDiscordNotify('✅ 測試通知　$t（在設定頁按測試按鈕）');
+                if (!context.mounted) return;
+                showDialog(
+                  context: context,
+                  builder: (_) => AlertDialog(
+                    title: Text(err.isEmpty ? '✅ 已送出' : '❌ 送不出去'),
+                    content: Text(err.isEmpty
+                        ? '已經發到 Discord，去頻道看看有沒有收到訊息。\n如果頻道有收到，代表通知功能正常。'
+                        : '失敗原因：\n$err'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: Text(tr('關閉')),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
 
