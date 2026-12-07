@@ -1724,7 +1724,8 @@ class AdminTodayView extends StatelessWidget {
             statBox(tr('未上班'), tr('{0} 人', [count(WorkStatus.notIn)]),
                 color: Colors.grey),
             SizedBox(width: 8),
-            statBox(tr('今日場次'), tr('{0} 節', [todaySessions])),
+            statBox(tr('今日總節數'), tr('{0} 節', [todaySessions]),
+                color: Colors.orange),
           ],
         ),
         sectionTitle(tr('每個人目前狀態')),
@@ -1766,7 +1767,19 @@ class AdminTodayView extends StatelessWidget {
               ),
               title: Text(h.name),
               subtitle: Text(detail),
-              trailing: StatusChip(status: status),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 這個人今天的節數（大字），方便一眼看
+                  Text(tr('{0} 節', [sessionCount(total)]),
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.orange.shade800)),
+                  SizedBox(width: 10),
+                  StatusChip(status: status),
+                ],
+              ),
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => HostessDetailPage(hostess: h)),
