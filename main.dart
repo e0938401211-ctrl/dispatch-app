@@ -249,6 +249,34 @@ Duration shiftDuration(Attendance a) {
   final diff = end.difference(a.clockIn);
   return diff.isNegative ? Duration.zero : diff;
 }
+
+// 多節工時合計（會處理「忘記下班」和重疊，避免同一段時間被重複計算）
+// 規則：每一節最多算到下一節開始；還沒下班的，今天算到現在、過去的最多算到該營業日結束（隔天早上8點）
+Duration totalWorked(List<Attendance> atts) {
+  if (atts.isEmpty) return Duration.zero;
+  final list = [...atts]..sort((a, b) => a.clockIn.compareTo(b.clockIn));
+  final now = DateTime.now();
+  var total = Duration.zero;
+  for (var i = 0; i < list.length; i++) {
+    final a = list[i];
+    DateTime end;
+    if (a.clockOut != null) {
+      end = a.clockOut!;
+    } else {
+      // 忘記下班：今天的班算到現在，更早的最多算到該營業日結束
+      final bdEnd =
+          businessDay(a.clockIn).add(const Duration(days: 1, hours: 8));
+      end = now.isBefore(bdEnd) ? now : bdEnd;
+    }
+    // 不能超過下一節的開始，避免重疊的時間被重複加總
+    if (i + 1 < list.length && end.isAfter(list[i + 1].clockIn)) {
+      end = list[i + 1].clockIn;
+    }
+    final d = end.difference(a.clockIn);
+    if (d.inSeconds > 0) total += d;
+  }
+  return total;
+}
 const List<String> weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 const List<String> thaiWeekdays = ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'];
 String fmtDate(DateTime d) => lang == 'th'
@@ -1494,10 +1522,14 @@ class RecordsView extends StatelessWidget {
         .toList()
       ..sort((a, b) => b.clockIn.compareTo(a.clockIn));
 
-    // 本月總工時（只算已下班的，避免還沒下班的一直累加）
-    var monthTotal = Duration.zero;
+    // 本月總工時（逐營業日用 totalWorked，和管理員「統計」頁同一套算法）
+    final byDay = <DateTime, List<Attendance>>{};
     for (final a in atts) {
-      if (a.clockOut != null) monthTotal += shiftDuration(a);
+      byDay.putIfAbsent(businessDay(a.clockIn), () => []).add(a);
+    }
+    var monthTotal = Duration.zero;
+    for (final dayAtts in byDay.values) {
+      monthTotal += totalWorked(dayAtts);
     }
 
     return ListView(
@@ -1687,11 +1719,8 @@ class AdminTodayView extends StatelessWidget {
           final day = today;
           final todayAtts = store.attendancesOnDay(h.id, day);
           final open = store.openAttendance(h.id);
-          // 今日工時合計
-          var total = Duration.zero;
-          for (final a in todayAtts) {
-            total += shiftDuration(a);
-          }
+          // 今日工時合計（處理忘記下班／重疊，和「統計」頁同一套算法）
+          final total = totalWorked(todayAtts);
           final sessions = todayAtts.length;
           String detail;
           switch (status) {
@@ -1699,10 +1728,17 @@ class AdminTodayView extends StatelessWidget {
               detail = tr('尚未上班');
               break;
             case WorkStatus.working:
-              detail = tr('工作中・上班 {0}・已上班 {1}{2}', [
-                fmtTime(open!.clockIn),
+              final warn =
+                  isOutOfRange(open!.inLoc) ? tr('\n⚠ 上班不在店家範圍') : '';
+              // 只有一節就顯示目前這節；今天有多節就加上「今日累計」
+              final extra = sessions > 1
+                  ? tr('（今日累計 {0}）', [fmtDuration(total)])
+                  : '';
+              detail = tr('工作中・上班 {0}・已上班 {1}{2}{3}', [
+                fmtTime(open.clockIn),
                 fmtDuration(shiftDuration(open)),
-                isOutOfRange(open.inLoc) ? tr('\n⚠ 上班不在店家範圍') : ''
+                extra,
+                warn,
               ]);
               break;
             case WorkStatus.off:
@@ -1794,12 +1830,6 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         .where((a) => inRange(businessDay(a.clockIn), start, end))
         .toList();
 
-    // 區間總工時（工作中的也算，算到現在，跟「今日」頁一致）
-    var rangeTotal = Duration.zero;
-    for (final a in atts) {
-      rangeTotal += shiftDuration(a);
-    }
-
     // 每天上班人數（新的在上面）
     final days = <DateTime>[];
     for (var d = DateTime(end.year, end.month, end.day - 1);
@@ -1823,17 +1853,27 @@ class _AdminStatsViewState extends State<AdminStatsView> {
     final average = days.isEmpty ? 0 : totalPeopleDays / days.length;
 
     // 每個人：出勤天數（不重複）＋ 工時合計
+    // 工時用 totalWorked「逐營業日」計算，和「今日」頁同一套算法，並處理忘記下班／重疊
     final personal = store.approvedHostesses.map((h) {
       final mine = atts.where((a) => a.hostessId == h.id).toList();
-      final dayCount =
-          mine.map((a) => businessDay(a.clockIn)).toSet().length;
-      var dur = Duration.zero;
+      final byDay = <DateTime, List<Attendance>>{};
       for (final a in mine) {
-        dur += shiftDuration(a);
+        byDay.putIfAbsent(businessDay(a.clockIn), () => []).add(a);
+      }
+      final dayCount = byDay.length;
+      var dur = Duration.zero;
+      for (final dayAtts in byDay.values) {
+        dur += totalWorked(dayAtts);
       }
       return (name: h.name, days: dayCount, dur: dur);
     }).toList()
       ..sort((a, b) => b.dur.compareTo(a.dur));
+
+    // 區間總工時 = 每個人工時加總（和下面每一列一致）
+    var rangeTotal = Duration.zero;
+    for (final p in personal) {
+      rangeTotal += p.dur;
+    }
 
     // 工作地點次數
     final placeCount = <String, int>{};
