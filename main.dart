@@ -678,6 +678,14 @@ class AppStore extends ChangeNotifier {
     return tr('（已刪除）');
   }
 
+  // 用 id 取得最新的小姐資料（改名後，登入中的頁面才會跟著變）
+  Hostess? hostessById(String hostessId) {
+    for (final h in hostesses) {
+      if (h.id == hostessId) return h;
+    }
+    return null;
+  }
+
   // ---------- 打卡動作（都寫到 Firestore，畫面會透過即時同步自動更新）----------
   // 到了地點按上班：開始新的一節
   void clockIn(String hostessId, String place, {LocationPoint? loc}) {
@@ -1231,9 +1239,13 @@ class _HostessHomeState extends State<HostessHome> {
       // store 資料一變，這裡就自動重畫
       body: ListenableBuilder(
         listenable: store,
-        builder: (context, _) => tab == 0
-            ? ClockPanel(hostess: widget.hostess)
-            : RecordsView(hostess: widget.hostess),
+        builder: (context, _) {
+          // 每次都抓雲端最新的資料（管理員改名後，這邊也會跟著變、通知也用新名字）
+          final current = store.hostessById(widget.hostess.id) ?? widget.hostess;
+          return tab == 0
+              ? ClockPanel(hostess: current)
+              : RecordsView(hostess: current);
+        },
       ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: tab,
