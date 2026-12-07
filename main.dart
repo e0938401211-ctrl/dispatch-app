@@ -1071,12 +1071,6 @@ class _LoginPageState extends State<LoginPage> {
                       ),
                     ],
                   ),
-                SizedBox(height: 20),
-                Text(
-                  tr('管理員登入：帳號 admin，密碼 123456\n小姐請先註冊，或由管理員新增'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white38, height: 1.6),
-                ),
               ],
             ),
           ),
@@ -2894,8 +2888,6 @@ const Map<String, String> thaiText = {
       'ยังไม่มีบัญชี？',
   '註冊':
       'สมัครสมาชิก',
-  '管理員登入：帳號 admin，密碼 123456\n小姐請先註冊，或由管理員新增':
-      'ผู้ดูแลเข้าสู่ระบบ：บัญชี admin รหัสผ่าน 123456\nพนักงานกรุณาสมัครก่อน หรือให้ผู้ดูแลเพิ่ม',
   '連線中…':
       'กำลังเชื่อมต่อ…',
   '連不上雲端資料庫':
