@@ -213,6 +213,18 @@ String fmtDuration(Duration d) {
   return tr('{0} 小時 {1} 分', [h, m]);
 }
 
+// 節數：每滿 2 小時＝1 節
+int sessionCount(Duration d) => d.inMinutes ~/ 120;
+
+// 工時換算成「N 節 + 尾數」顯示（2 小時 1 節，不滿 2 小時的尾數另外寫）
+String fmtSessions(Duration d) {
+  final jie = d.inMinutes ~/ 120;
+  final rem = Duration(minutes: d.inMinutes % 120);
+  if (jie <= 0) return fmtDuration(rem); // 不足一節，只寫時間
+  if (rem.inMinutes == 0) return tr('{0} 節', [jie]); // 剛好整節
+  return tr('{0} 節 {1}', [jie, fmtDuration(rem)]); // N 節 + 尾數
+}
+
 // 固定中文版（給 Discord 通知用，不跟著小姐的語言跑）
 String fmtDurationZh(Duration d) {
   final h = d.inHours;
@@ -1547,7 +1559,7 @@ class RecordsView extends StatelessWidget {
                   atts.map((a) => businessDay(a.clockIn)).toSet().length
                 ])),
             SizedBox(width: 8),
-            statBox(tr('場次'), tr('{0} 節', [atts.length]),
+            statBox(tr('場次'), tr('{0} 節', [sessionCount(monthTotal)]),
                 color: Colors.orange),
             SizedBox(width: 8),
             statBox(tr('總工時'), fmtDuration(monthTotal), color: gold),
@@ -1680,9 +1692,11 @@ class AdminTodayView extends StatelessWidget {
     };
     int count(WorkStatus s) => statuses.values.where((x) => x == s).length;
     final cameToday = statuses.length - count(WorkStatus.notIn);
-    final todaySessions = store.attendances
-        .where((a) => businessDay(a.clockIn) == today)
-        .length;
+    // 今日總節數：每個人今日工時換算節數（2 小時 1 節）再加總
+    var todaySessions = 0;
+    for (final h in store.approvedHostesses) {
+      todaySessions += sessionCount(totalWorked(store.attendancesOnDay(h.id, today)));
+    }
 
     final sorted = store.approvedHostesses..sort((a, b) =>
         statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
@@ -1721,7 +1735,6 @@ class AdminTodayView extends StatelessWidget {
           final open = store.openAttendance(h.id);
           // 今日工時合計（處理忘記下班／重疊，和「統計」頁同一套算法）
           final total = totalWorked(todayAtts);
-          final sessions = todayAtts.length;
           String detail;
           switch (status) {
             case WorkStatus.notIn:
@@ -1730,22 +1743,16 @@ class AdminTodayView extends StatelessWidget {
             case WorkStatus.working:
               final warn =
                   isOutOfRange(open!.inLoc) ? tr('\n⚠ 上班不在店家範圍') : '';
-              // 只有一節就顯示目前這節；今天有多節就加上「今日累計」
-              final extra = sessions > 1
-                  ? tr('（今日累計 {0}）', [fmtDuration(total)])
-                  : '';
-              detail = tr('工作中・上班 {0}・已上班 {1}{2}{3}', [
+              // 已上班＝目前這節；今日＝今天累計，換算成「N 節 + 尾數」
+              detail = tr('工作中・上班 {0}・已上班 {1}・今日 {2}{3}', [
                 fmtTime(open.clockIn),
                 fmtDuration(shiftDuration(open)),
-                extra,
+                fmtSessions(total),
                 warn,
               ]);
               break;
             case WorkStatus.off:
-              detail = tr('今日 {0} 節・工時合計 {1}', [
-                sessions,
-                fmtDuration(total),
-              ]);
+              detail = tr('今日 {0}', [fmtSessions(total)]);
               break;
           }
           return Card(
@@ -1871,8 +1878,10 @@ class _AdminStatsViewState extends State<AdminStatsView> {
 
     // 區間總工時 = 每個人工時加總（和下面每一列一致）
     var rangeTotal = Duration.zero;
+    var totalJie = 0;
     for (final p in personal) {
       rangeTotal += p.dur;
+      totalJie += sessionCount(p.dur);
     }
 
     // 工作地點次數
@@ -1900,7 +1909,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
         SizedBox(height: 12),
         Row(
           children: [
-            statBox(tr('總場次'), tr('{0} 節', [atts.length]), color: gold),
+            statBox(tr('總場次'), tr('{0} 節', [totalJie]), color: gold),
             SizedBox(width: 8),
             statBox(tr('平均每天'), average.toStringAsFixed(1)),
             SizedBox(width: 8),
@@ -1951,7 +1960,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                 dense: true,
                 title: Text(tr('名字'), style: TextStyle(color: Colors.grey)),
                 trailing: SizedBox(
-                  width: 140,
+                  width: 200,
                   child: Row(
                     children: [
                       Expanded(
@@ -1960,7 +1969,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                               style: TextStyle(color: Colors.grey))),
                       Expanded(
                           flex: 2,
-                          child: Text(tr('工時'),
+                          child: Text(tr('節數／工時'),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Colors.grey))),
                     ],
@@ -1971,7 +1980,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
               ...personal.map((p) => ListTile(
                     title: Text(p.name),
                     trailing: SizedBox(
-                      width: 160,
+                      width: 200,
                       child: Row(
                         children: [
                           Expanded(
@@ -1979,7 +1988,7 @@ class _AdminStatsViewState extends State<AdminStatsView> {
                                   textAlign: TextAlign.center)),
                           Expanded(
                               flex: 2,
-                              child: Text(fmtDuration(p.dur),
+                              child: Text(fmtSessions(p.dur),
                                   textAlign: TextAlign.center)),
                         ],
                       ),
