@@ -612,8 +612,12 @@ class AppStore extends ChangeNotifier {
   List<TimelineEvent> eventsOnDay(String hostessId, DateTime day) {
     final events = <TimelineEvent>[];
     for (final a in attendancesOnDay(hostessId, day)) {
-      events.add(TimelineEvent(a.clockIn, tr('上班：{0}', [placeLabel(a.place)]),
-          Icons.login, Colors.green, a.inLoc));
+      events.add(TimelineEvent(
+          a.clockIn,
+          a.place.isEmpty ? tr('上班') : tr('上班：{0}', [placeLabel(a.place)]),
+          Icons.login,
+          Colors.green,
+          a.inLoc));
       if (a.clockOut != null) {
         events.add(TimelineEvent(
             a.clockOut!, tr('下班'), Icons.logout, Colors.red, a.outLoc));
@@ -1163,18 +1167,13 @@ class ClockPanel extends StatelessWidget {
 
   String savedText(LocationPoint? loc) => loc == null ? '' : tr('（已記錄位置）');
 
-  // 上班：先選地點，再定位，再開始計時
+  // 上班：直接定位後自動開始（不用選地點）
   Future<void> doClockIn(BuildContext context) async {
-    final place = await showDialog<String>(
-      context: context,
-      builder: (_) => PlaceDialog(),
-    );
-    if (place == null || place.trim().isEmpty || !context.mounted) return;
     final loc = await locate(context);
     if (!context.mounted) return;
-    store.clockIn(hostess.id, place.trim(), loc: loc);
+    store.clockIn(hostess.id, '', loc: loc);
     toast(context,
-        tr('上班成功：{0} {1}', [place.trim(), fmtTime(DateTime.now())]));
+        tr('上班成功 {0}{1}', [fmtTime(DateTime.now()), savedText(loc)]));
   }
 
   Future<void> doClockOut(BuildContext context) async {
@@ -1236,8 +1235,7 @@ class ClockPanel extends StatelessWidget {
                 if (open != null) ...[
                   SizedBox(height: 8),
                   Text(
-                    tr('{0}・上班 {1}・已上班 {2}', [
-                      store.placeLabel(open.place),
+                    tr('上班 {0}・已上班 {1}', [
                       fmtTime(open.clockIn),
                       fmtDuration(shiftDuration(open))
                     ]),
@@ -1422,8 +1420,13 @@ class RecordsView extends StatelessWidget {
             color: Colors.white,
             margin: EdgeInsets.only(bottom: 8),
             child: ListTile(
-              leading: Icon(Icons.place, color: Colors.orange),
-              title: Text('${fmtDate(day)}　${store.placeLabel(a.place)}',
+              leading: Icon(
+                  a.inLoc != null ? Icons.location_on : Icons.schedule,
+                  color: Colors.orange),
+              title: Text(
+                  a.place.isEmpty
+                      ? fmtDate(day)
+                      : '${fmtDate(day)}　${store.placeLabel(a.place)}',
                   style: TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(timeText),
             ),
@@ -1577,9 +1580,8 @@ class AdminTodayView extends StatelessWidget {
               detail = tr('尚未上班');
               break;
             case WorkStatus.working:
-              detail = tr('工作中：{0}・上班 {1}・已上班 {2}{3}', [
-                store.placeLabel(open!.place),
-                fmtTime(open.clockIn),
+              detail = tr('工作中・上班 {0}・已上班 {1}{2}', [
+                fmtTime(open!.clockIn),
                 fmtDuration(shiftDuration(open)),
                 isOutOfRange(open.inLoc) ? tr('\n⚠ 上班不在店家範圍') : ''
               ]);
@@ -2564,83 +2566,6 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
             ),
           ),
 
-          SizedBox(height: 20),
-          // ---------- 外出地點清單（即時儲存）----------
-          ListenableBuilder(
-            listenable: store,
-            builder: (context, _) => Card(
-              color: Colors.white,
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(tr('外出地點清單'),
-                              style: TextStyle(fontWeight: FontWeight.bold)),
-                        ),
-                        TextButton.icon(
-                          onPressed: () => editPlaceDialog(context, null),
-                          icon: Icon(Icons.add),
-                          label: Text(tr('新增')),
-                        ),
-                      ],
-                    ),
-                    Text(tr('小姐外出時從這個清單點選，不用自己打字'),
-                        style: TextStyle(color: Colors.grey, fontSize: 13)),
-                    SizedBox(height: 8),
-                    if (store.commonPlaces.isEmpty)
-                      Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text(tr('還沒有地點，按右上角新增'),
-                            style: TextStyle(color: Colors.grey)),
-                      ),
-                    ...store.commonPlaces.asMap().entries.map((e) {
-                      final i = e.key;
-                      final name = e.value;
-                      return Column(
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(Icons.place, color: Colors.orange),
-                            title: Text(name),
-                            subtitle: (store.placeThai[name] ?? '').isEmpty
-                                ? Text(tr('尚未設定泰文名'),
-                                    style: TextStyle(
-                                        color: Colors.redAccent, fontSize: 12))
-                                : Text('🇹🇭 ${store.placeThai[name]}',
-                                    style: TextStyle(fontSize: 12)),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  icon: Icon(Icons.edit),
-                                  onPressed: () =>
-                                      editPlaceDialog(context, i),
-                                ),
-                                IconButton(
-                                  icon: Icon(Icons.delete, color: Colors.red),
-                                  onPressed: () async {
-                                    final ok = await confirmDialog(context,
-                                        tr('刪除'), tr('確定要刪除「{0}」嗎？', [name]));
-                                    if (ok) store.removePlace(i);
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (i < store.commonPlaces.length - 1)
-                            Divider(height: 1),
-                        ],
-                      );
-                    }),
-                  ],
-                ),
-              ),
-            ),
-          ),
           SizedBox(height: 24),
         ],
       ),
