@@ -883,7 +883,7 @@ class _LoginPageState extends State<LoginPage> {
     }
 
     if (isAdmin) {
-      if (account != 'admin' || password != '123456') {
+      if (account != 'e0938401211' || password != 'e0938401211') {
         toast(context, tr('管理員帳號或密碼錯誤'));
         return;
       }
