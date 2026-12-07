@@ -885,8 +885,48 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   bool isAdmin = false;
   bool hidePassword = true;
+  bool remember = false;
   final accountController = TextEditingController();
   final passwordController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRemembered();
+  }
+
+  // 讀取上次記住的帳密，自動帶入
+  Future<void> _loadRemembered() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!(prefs.getBool('rememberLogin') ?? false)) return;
+      if (!mounted) return;
+      setState(() {
+        remember = true;
+        isAdmin = prefs.getBool('savedIsAdmin') ?? false;
+        accountController.text = prefs.getString('savedAccount') ?? '';
+        passwordController.text = prefs.getString('savedPassword') ?? '';
+      });
+    } catch (_) {}
+  }
+
+  // 依「記住」勾選狀態，存起來或清掉
+  Future<void> _saveRemembered(String account, String password) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (remember) {
+        await prefs.setBool('rememberLogin', true);
+        await prefs.setBool('savedIsAdmin', isAdmin);
+        await prefs.setString('savedAccount', account);
+        await prefs.setString('savedPassword', password);
+      } else {
+        await prefs.remove('rememberLogin');
+        await prefs.remove('savedIsAdmin');
+        await prefs.remove('savedAccount');
+        await prefs.remove('savedPassword');
+      }
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -913,6 +953,7 @@ class _LoginPageState extends State<LoginPage> {
         toast(context, tr('管理員帳號或密碼錯誤'));
         return;
       }
+      _saveRemembered(account, password);
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => AdminHome()),
@@ -939,6 +980,7 @@ class _LoginPageState extends State<LoginPage> {
         toast(context, tr('帳號審核中，請等管理員核准'));
         return;
       }
+      _saveRemembered(account, password);
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => HostessHome(hostess: h)),
@@ -1064,7 +1106,22 @@ class _LoginPageState extends State<LoginPage> {
                         setState(() => hidePassword = !hidePassword),
                   ),
                 ),
-                SizedBox(height: 20),
+                SizedBox(height: 4),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: remember,
+                      onChanged: (v) =>
+                          setState(() => remember = v ?? false),
+                      activeColor: gold,
+                      checkColor: Colors.black,
+                      side: BorderSide(color: Colors.white54),
+                    ),
+                    Text(tr('記住帳號密碼'),
+                        style: TextStyle(color: Colors.white)),
+                  ],
+                ),
+                SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
                   height: 50,
@@ -2649,6 +2706,8 @@ Future<void> editPlaceDialog(BuildContext context, int? index) async {
 // 要改泰文翻譯就改這裡，左邊的中文不要動
 // ===================================================
 const Map<String, String> thaiText = {
+  '記住帳號密碼':
+      'จำบัญชีและรหัสผ่าน',
   '設定':
       'ตั้งค่า',
   '尚未設定泰文名':
