@@ -750,6 +750,21 @@ class AppStore extends ChangeNotifier {
     });
   }
 
+  // 管理員調整：設定某一節的下班時間
+  void setClockOut(Attendance a, DateTime when) {
+    _db.collection('attendances').doc(a.docId).update({
+      'clockOut': Timestamp.fromDate(when),
+    });
+  }
+
+  // 管理員調整：把某一節改回「還沒下班」
+  void reopenSession(Attendance a) {
+    _db
+        .collection('attendances')
+        .doc(a.docId)
+        .update({'clockOut': null, 'outLoc': null});
+  }
+
   // ---------- 外出地點清單（管理員維護）----------
   bool addPlace(String name, String thai) {
     final n = name.trim();
@@ -1519,7 +1534,12 @@ class TodayTimeline extends StatelessWidget {
 class RecordsView extends StatelessWidget {
   final Hostess hostess;
   final List<Widget> header; // 放在最上面的額外內容（管理員頁用）
-  RecordsView({super.key, required this.hostess, this.header = const []});
+  final bool canEdit; // 管理員進來時＝true，每筆紀錄可以調整下班
+  RecordsView(
+      {super.key,
+      required this.hostess,
+      this.header = const [],
+      this.canEdit = false});
 
   @override
   Widget build(BuildContext context) {
@@ -1592,6 +1612,13 @@ class RecordsView extends StatelessWidget {
                       : '${fmtDate(day)}　${store.placeLabel(a.place)}',
                   style: TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(timeText),
+              trailing: canEdit
+                  ? OutlinedButton.icon(
+                      icon: Icon(Icons.schedule, size: 16),
+                      label: Text(working ? tr('幫下班') : tr('改下班')),
+                      onPressed: () => editSessionDialog(context, a),
+                    )
+                  : null,
             ),
           );
         }),
@@ -1806,17 +1833,108 @@ class HostessDetailPage extends StatelessWidget {
         listenable: store,
         builder: (context, _) => RecordsView(
           hostess: hostess,
+          canEdit: true,
           header: [
             Text(tr('手機：{0}', [hostess.phone]),
                 style: TextStyle(color: Colors.grey)),
             sectionTitle(tr('今日紀錄')),
             TodayTimeline(hostessId: hostess.id),
+            SizedBox(height: 8),
+            Text(tr('※ 下面「出勤明細」每一筆右邊可以幫她補／改下班時間'),
+                style: TextStyle(color: Colors.grey, fontSize: 13)),
             SizedBox(height: 20),
           ],
         ),
       ),
     );
   }
+}
+
+// 管理員調整上下班時間
+// 把 TimeOfDay 併回 clockIn 當天（跨夜就算到隔天），確保下班一定在上班之後
+DateTime _combineAfter(DateTime clockIn, TimeOfDay t) {
+  var dt = DateTime(clockIn.year, clockIn.month, clockIn.day, t.hour, t.minute);
+  while (!dt.isAfter(clockIn)) {
+    dt = dt.add(const Duration(days: 1));
+  }
+  return dt;
+}
+
+Future<void> editSessionDialog(BuildContext context, Attendance a) async {
+  TimeOfDay picked = a.clockOut != null
+      ? TimeOfDay.fromDateTime(a.clockOut!)
+      : TimeOfDay.now();
+  bool reopened = a.clockOut == null; // true＝目前設為「還沒下班」
+
+  await showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setD) => AlertDialog(
+        title: Text(tr('調整下班')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(tr('上班：{0}', [fmtTime(a.clockIn)]),
+                style: TextStyle(fontSize: 16)),
+            SizedBox(height: 16),
+            Row(
+              children: [
+                Text(tr('下班：'), style: TextStyle(fontSize: 16)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () async {
+                      final t = await showTimePicker(
+                        context: dialogContext,
+                        initialTime: picked,
+                      );
+                      if (t != null) {
+                        setD(() {
+                          picked = t;
+                          reopened = false;
+                        });
+                      }
+                    },
+                    child: Text(
+                      reopened
+                          ? tr('還沒下班（點我設定時間）')
+                          : '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}',
+                      style: TextStyle(fontSize: 16),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: 8),
+            if (!reopened)
+              TextButton.icon(
+                icon: Icon(Icons.undo, size: 18),
+                label: Text(tr('改回還沒下班')),
+                onPressed: () => setD(() => reopened = true),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(tr('取消')),
+          ),
+          TextButton(
+            onPressed: () {
+              if (reopened) {
+                store.reopenSession(a);
+              } else {
+                store.setClockOut(a, _combineAfter(a.clockIn, picked));
+              }
+              Navigator.pop(dialogContext);
+            },
+            child: Text(tr('儲存')),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // 統計
