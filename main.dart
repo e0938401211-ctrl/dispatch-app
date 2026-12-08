@@ -450,6 +450,7 @@ class Attendance {
   DateTime? clockOut; // 下班（結束）時間
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
+  String note; // 管理員備註
   Attendance({
     this.docId = '',
     required this.hostessId,
@@ -458,6 +459,7 @@ class Attendance {
     this.clockOut,
     this.inLoc,
     this.outLoc,
+    this.note = '',
   });
 }
 
@@ -593,6 +595,7 @@ class AppStore extends ChangeNotifier {
           clockOut: _toDate(m['clockOut']),
           inLoc: _mapToLoc(m['inLoc']),
           outLoc: _mapToLoc(m['outLoc']),
+          note: (m['note'] ?? '') as String,
         );
       }).toList();
       notifyListeners();
@@ -768,6 +771,11 @@ class AppStore extends ChangeNotifier {
   // 管理員：刪除某一筆打卡紀錄
   void removeAttendance(Attendance a) {
     _db.collection('attendances').doc(a.docId).delete();
+  }
+
+  // 管理員：設定某一筆的備註
+  void setNote(Attendance a, String note) {
+    _db.collection('attendances').doc(a.docId).update({'note': note.trim()});
   }
 
   // ---------- 外出地點清單（管理員維護）----------
@@ -1616,7 +1624,20 @@ class RecordsView extends StatelessWidget {
                       ? fmtDate(day)
                       : '${fmtDate(day)}　${store.placeLabel(a.place)}',
                   style: TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(timeText),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(timeText),
+                  if (a.note.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(top: 2),
+                      child: Text('📝 ${a.note}',
+                          style: TextStyle(
+                              color: Colors.blue.shade700,
+                              fontWeight: FontWeight.w500)),
+                    ),
+                ],
+              ),
               trailing: canEdit
                   ? Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1625,6 +1646,11 @@ class RecordsView extends StatelessWidget {
                           icon: Icon(Icons.schedule, size: 16),
                           label: Text(working ? tr('幫下班') : tr('改下班')),
                           onPressed: () => editSessionDialog(context, a),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.edit_note, color: Colors.blue),
+                          tooltip: tr('備註'),
+                          onPressed: () => editNoteDialog(context, a),
                         ),
                         IconButton(
                           icon: Icon(Icons.delete, color: Colors.red),
@@ -1870,6 +1896,39 @@ class HostessDetailPage extends StatelessWidget {
       ),
     );
   }
+}
+
+// 管理員：編輯某一筆的備註
+Future<void> editNoteDialog(BuildContext context, Attendance a) async {
+  final controller = TextEditingController(text: a.note);
+  await showDialog(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(tr('備註')),
+      content: TextField(
+        controller: controller,
+        autofocus: true,
+        maxLines: 3,
+        decoration: InputDecoration(
+          hintText: tr('例如：遲到、請假、代班、臨時有事…'),
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: Text(tr('取消')),
+        ),
+        TextButton(
+          onPressed: () {
+            store.setNote(a, controller.text);
+            Navigator.pop(dialogContext);
+          },
+          child: Text(tr('儲存')),
+        ),
+      ],
+    ),
+  );
 }
 
 // 管理員調整上下班時間
