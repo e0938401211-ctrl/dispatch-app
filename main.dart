@@ -1628,7 +1628,8 @@ class RecordsView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(timeText),
-                  if (a.note.isNotEmpty)
+                  // 備註只有管理員（canEdit）看得到，小姐看不到
+                  if (canEdit && a.note.isNotEmpty)
                     Padding(
                       padding: EdgeInsets.only(top: 2),
                       child: Text('📝 ${a.note}',
