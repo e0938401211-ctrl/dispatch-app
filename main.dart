@@ -765,6 +765,11 @@ class AppStore extends ChangeNotifier {
         .update({'clockOut': null, 'outLoc': null});
   }
 
+  // 管理員：刪除某一筆打卡紀錄
+  void removeAttendance(Attendance a) {
+    _db.collection('attendances').doc(a.docId).delete();
+  }
+
   // ---------- 外出地點清單（管理員維護）----------
   bool addPlace(String name, String thai) {
     final n = name.trim();
@@ -1613,10 +1618,27 @@ class RecordsView extends StatelessWidget {
                   style: TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(timeText),
               trailing: canEdit
-                  ? OutlinedButton.icon(
-                      icon: Icon(Icons.schedule, size: 16),
-                      label: Text(working ? tr('幫下班') : tr('改下班')),
-                      onPressed: () => editSessionDialog(context, a),
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: Icon(Icons.schedule, size: 16),
+                          label: Text(working ? tr('幫下班') : tr('改下班')),
+                          onPressed: () => editSessionDialog(context, a),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.delete, color: Colors.red),
+                          tooltip: tr('刪除這筆'),
+                          onPressed: () async {
+                            final ok = await confirmDialog(
+                                context,
+                                tr('刪除這筆'),
+                                tr('確定刪除這筆打卡？\n{0}\n（刪除後無法復原）',
+                                    ['${fmtDate(day)}　$timeText']));
+                            if (ok) store.removeAttendance(a);
+                          },
+                        ),
+                      ],
                     )
                   : null,
             ),
