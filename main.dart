@@ -1698,10 +1698,13 @@ class RecordsView extends StatelessWidget {
                           label: Text(working ? tr('幫下班') : tr('改下班')),
                           onPressed: () => editSessionDialog(context, a),
                         ),
-                        IconButton(
+                        OutlinedButton.icon(
                           icon: Icon(Icons.confirmation_number,
-                              color: Colors.green),
-                          tooltip: tr('台數／金額'),
+                              size: 16, color: Colors.green),
+                          label: Text(a.tai > 0 ? '${a.tai} 台' : tr('台數'),
+                              style: TextStyle(color: Colors.green)),
+                          style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: Colors.green)),
                           onPressed: () => editTaiDialog(context, a),
                         ),
                         IconButton(
