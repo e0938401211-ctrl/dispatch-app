@@ -1631,15 +1631,18 @@ class RecordsView extends StatelessWidget {
             statBox(tr('總工時'), fmtDuration(monthTotal), color: gold),
           ],
         ),
-        SizedBox(height: 8),
-        Row(
-          children: [
-            statBox(tr('台數'), tr('{0} 台', [monthTai]),
-                color: Colors.teal),
-            SizedBox(width: 8),
-            statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
-          ],
-        ),
+        // 台數／業績只有管理員看得到，小姐看不到
+        if (canEdit) ...[
+          SizedBox(height: 8),
+          Row(
+            children: [
+              statBox(tr('台數'), tr('{0} 台', [monthTai]),
+                  color: Colors.teal),
+              SizedBox(width: 8),
+              statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
+            ],
+          ),
+        ],
         sectionTitle(tr('出勤明細')),
         if (atts.isEmpty)
           Text(tr('這個月還沒有出勤紀錄'), style: TextStyle(color: Colors.grey)),
@@ -1670,8 +1673,8 @@ class RecordsView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(timeText),
-                  // 台數／金額：小姐和管理員都看得到
-                  if (a.tai > 0)
+                  // 台數／金額：只有管理員看得到，小姐看不到
+                  if (canEdit && a.tai > 0)
                     Padding(
                       padding: EdgeInsets.only(top: 2),
                       child: Text(
