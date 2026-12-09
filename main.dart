@@ -539,6 +539,7 @@ class AppStore extends ChangeNotifier {
   double? storeLng;
   double radius = 100; // 允許範圍（公尺）
   bool requireInRange = true; // 上班打卡是否必須在範圍內
+  int defaultPrice = 0; // 每台預設單價
 
   bool hostessesLoaded = false;
   bool settingsLoaded = false;
@@ -615,6 +616,7 @@ class AppStore extends ChangeNotifier {
         storeLng = (m['storeLng'] as num?)?.toDouble();
         radius = (m['radius'] as num?)?.toDouble() ?? 100;
         requireInRange = (m['requireInRange'] ?? true) as bool;
+        defaultPrice = (m['defaultPrice'] as num?)?.toInt() ?? 0;
         commonPlaces = List<String>.from(m['places'] ?? const []);
         placeThai = Map<String, String>.from(m['placesThai'] ?? const {});
       } else {
@@ -646,6 +648,13 @@ class AppStore extends ChangeNotifier {
       'radius': newRadius,
       'requireInRange': require,
     }, SetOptions(merge: true));
+  }
+
+  // 每台預設單價
+  void setDefaultPrice(int price) {
+    _db
+        .doc('settings/store')
+        .set({'defaultPrice': price}, SetOptions(merge: true));
   }
 
   Hostess? findByPhone(String phone) {
@@ -1980,8 +1989,10 @@ String fmtMoney(int n) {
 Future<void> editTaiDialog(BuildContext context, Attendance a) async {
   final taiController =
       TextEditingController(text: a.tai > 0 ? '${a.tai}' : '');
+  // 單價預設帶入設定頁的「每台預設單價」，不用每次重打
+  final startPrice = a.price > 0 ? a.price : store.defaultPrice;
   final priceController =
-      TextEditingController(text: a.price > 0 ? '${a.price}' : '');
+      TextEditingController(text: startPrice > 0 ? '$startPrice' : '');
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
@@ -2899,6 +2910,8 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
       TextEditingController(text: store.storeLng?.toString() ?? '');
   late final radiusController =
       TextEditingController(text: store.radius.round().toString());
+  late final priceController = TextEditingController(
+      text: store.defaultPrice > 0 ? '${store.defaultPrice}' : '');
   late bool requireInRange = store.requireInRange;
   String? accuracyNote;
 
@@ -2907,6 +2920,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     latController.dispose();
     lngController.dispose();
     radiusController.dispose();
+    priceController.dispose();
     super.dispose();
   }
 
@@ -2942,6 +2956,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     }
 
     store.setStoreSettings(lat, lng, radius, requireInRange);
+    store.setDefaultPrice(int.tryParse(priceController.text.trim()) ?? 0);
     toast(context, lat == null ? tr('已儲存（未設定店家位置）') : tr('店家位置已儲存'));
     Navigator.pop(context);
   }
@@ -3068,6 +3083,33 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                     subtitle: Text(tr('關閉的話，只記錄位置、不擋打卡')),
                     value: requireInRange,
                     onChanged: (v) => setState(() => requireInRange = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SizedBox(height: 16),
+          Card(
+            color: Colors.white,
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(tr('台數計費'),
+                      style: TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 12),
+                  TextField(
+                    controller: priceController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: tr('每台預設單價'),
+                      prefixText: '\$ ',
+                      helperText: tr('設定後，記台數時單價會自動帶入，只要填台數就好'),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
                 ],
               ),
