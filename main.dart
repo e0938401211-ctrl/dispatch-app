@@ -539,7 +539,8 @@ class AppStore extends ChangeNotifier {
   double? storeLng;
   double radius = 100; // 允許範圍（公尺）
   bool requireInRange = true; // 上班打卡是否必須在範圍內
-  int defaultPrice = 0; // 每台預設單價
+  int defaultPrice = 0; // 每台預設單價（第一個）
+  int defaultPrice2 = 0; // 每台預設單價（第二個，可選）
 
   bool hostessesLoaded = false;
   bool settingsLoaded = false;
@@ -617,6 +618,7 @@ class AppStore extends ChangeNotifier {
         radius = (m['radius'] as num?)?.toDouble() ?? 100;
         requireInRange = (m['requireInRange'] ?? true) as bool;
         defaultPrice = (m['defaultPrice'] as num?)?.toInt() ?? 0;
+        defaultPrice2 = (m['defaultPrice2'] as num?)?.toInt() ?? 0;
         commonPlaces = List<String>.from(m['places'] ?? const []);
         placeThai = Map<String, String>.from(m['placesThai'] ?? const {});
       } else {
@@ -650,11 +652,11 @@ class AppStore extends ChangeNotifier {
     }, SetOptions(merge: true));
   }
 
-  // 每台預設單價
-  void setDefaultPrice(int price) {
-    _db
-        .doc('settings/store')
-        .set({'defaultPrice': price}, SetOptions(merge: true));
+  // 每台預設單價（兩個）
+  void setDefaultPrice(int price, int price2) {
+    _db.doc('settings/store').set(
+        {'defaultPrice': price, 'defaultPrice2': price2},
+        SetOptions(merge: true));
   }
 
   Hostess? findByPhone(String phone) {
@@ -1992,18 +1994,22 @@ String fmtMoney(int n) {
 Future<void> editTaiDialog(BuildContext context, Attendance a) async {
   final taiController =
       TextEditingController(text: a.tai > 0 ? '${a.tai}' : '');
-  // 單價：這筆已有就用這筆的，否則用設定頁的預設單價
-  int price = a.price > 0 ? a.price : store.defaultPrice;
+  // 設定頁的兩種預設單價（去掉 0 和重複）
+  final presets = <int>[];
+  for (final p in [store.defaultPrice, store.defaultPrice2]) {
+    if (p > 0 && !presets.contains(p)) presets.add(p);
+  }
+  // 這筆的起始單價：已有就用這筆的，否則用第一個預設
+  int price = a.price > 0 ? a.price : (presets.isNotEmpty ? presets.first : 0);
+  // 若這筆單價不在預設清單裡，就當成「自訂」
+  bool custom = price > 0 && !presets.contains(price);
   final priceController = TextEditingController(text: price > 0 ? '$price' : '');
-  bool editPrice = false; // 要不要手動改單價（預設不用）
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setD) {
         final tai = int.tryParse(taiController.text.trim()) ?? 0;
-        if (editPrice) {
-          price = int.tryParse(priceController.text.trim()) ?? 0;
-        }
+        if (custom) price = int.tryParse(priceController.text.trim()) ?? 0;
         return AlertDialog(
           title: Text(tr('記台數')),
           content: Column(
@@ -2023,31 +2029,47 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
                 ),
               ),
               SizedBox(height: 12),
-              if (price <= 0 && !editPrice)
-                Text(tr('⚠ 還沒設定單價，請先到設定頁設定「每台預設單價」'),
+              if (presets.isEmpty && !custom)
+                Text(tr('⚠ 還沒設定單價，請先到設定頁設定「每台單價」'),
                     style: TextStyle(color: Colors.red))
-              else if (!editPrice)
-                Row(
+              else ...[
+                Text(tr('選每台單價'),
+                    style: TextStyle(fontSize: 14, color: Colors.grey.shade700)),
+                SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
                   children: [
-                    Text(tr('每台單價 {0}', [fmtMoney(price)]),
-                        style: TextStyle(fontSize: 15, color: Colors.grey.shade700)),
-                    TextButton(
-                      onPressed: () => setD(() => editPrice = true),
-                      child: Text(tr('改單價')),
+                    ...presets.map((p) => ChoiceChip(
+                          label: Text(fmtMoney(p)),
+                          selected: !custom && price == p,
+                          onSelected: (_) => setD(() {
+                            custom = false;
+                            price = p;
+                          }),
+                        )),
+                    ChoiceChip(
+                      label: Text(tr('其他')),
+                      selected: custom,
+                      onSelected: (_) => setD(() => custom = true),
                     ),
                   ],
-                )
-              else
-                TextField(
-                  controller: priceController,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setD(() {}),
-                  decoration: InputDecoration(
-                    labelText: tr('每台單價（只改這一筆）'),
-                    prefixText: '\$ ',
-                    border: OutlineInputBorder(),
-                  ),
                 ),
+                if (custom)
+                  Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: TextField(
+                      controller: priceController,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setD(() {}),
+                      decoration: InputDecoration(
+                        labelText: tr('自訂單價'),
+                        prefixText: '\$ ',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+              ],
               SizedBox(height: 16),
               Text(tr('小計：{0}', [fmtMoney(tai * price)]),
                   style: TextStyle(
@@ -2935,6 +2957,8 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
       TextEditingController(text: store.radius.round().toString());
   late final priceController = TextEditingController(
       text: store.defaultPrice > 0 ? '${store.defaultPrice}' : '');
+  late final price2Controller = TextEditingController(
+      text: store.defaultPrice2 > 0 ? '${store.defaultPrice2}' : '');
   late bool requireInRange = store.requireInRange;
   String? accuracyNote;
 
@@ -2944,6 +2968,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     lngController.dispose();
     radiusController.dispose();
     priceController.dispose();
+    price2Controller.dispose();
     super.dispose();
   }
 
@@ -2979,7 +3004,8 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
     }
 
     store.setStoreSettings(lat, lng, radius, requireInRange);
-    store.setDefaultPrice(int.tryParse(priceController.text.trim()) ?? 0);
+    store.setDefaultPrice(int.tryParse(priceController.text.trim()) ?? 0,
+        int.tryParse(price2Controller.text.trim()) ?? 0);
     toast(context, lat == null ? tr('已儲存（未設定店家位置）') : tr('店家位置已儲存'));
     Navigator.pop(context);
   }
@@ -3127,9 +3153,20 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                     controller: priceController,
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(
-                      labelText: tr('每台預設單價'),
+                      labelText: tr('每台單價 A'),
                       prefixText: '\$ ',
-                      helperText: tr('設定後，記台數時單價會自動帶入，只要填台數就好'),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  SizedBox(height: 12),
+                  TextField(
+                    controller: price2Controller,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: tr('每台單價 B（可不填）'),
+                      prefixText: '\$ ',
+                      helperText: tr('設兩種價錢後，記台數時可以直接選 A 或 B'),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
