@@ -1988,28 +1988,33 @@ String fmtMoney(int n) {
   return '${n < 0 ? '-' : ''}\$$buf';
 }
 
-// 管理員：編輯某一筆的台數與單價
+// 管理員：編輯某一筆的台數（單價自動用設定頁的預設單價，不用手動打）
 Future<void> editTaiDialog(BuildContext context, Attendance a) async {
   final taiController =
       TextEditingController(text: a.tai > 0 ? '${a.tai}' : '');
-  // 單價預設帶入設定頁的「每台預設單價」，不用每次重打
-  final startPrice = a.price > 0 ? a.price : store.defaultPrice;
-  final priceController =
-      TextEditingController(text: startPrice > 0 ? '$startPrice' : '');
+  // 單價：這筆已有就用這筆的，否則用設定頁的預設單價
+  int price = a.price > 0 ? a.price : store.defaultPrice;
+  final priceController = TextEditingController(text: price > 0 ? '$price' : '');
+  bool editPrice = false; // 要不要手動改單價（預設不用）
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setD) {
         final tai = int.tryParse(taiController.text.trim()) ?? 0;
-        final price = int.tryParse(priceController.text.trim()) ?? 0;
+        if (editPrice) {
+          price = int.tryParse(priceController.text.trim()) ?? 0;
+        }
         return AlertDialog(
-          title: Text(tr('台數／金額')),
+          title: Text(tr('記台數')),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // 只要填台數，金額自動算
               TextField(
                 controller: taiController,
                 keyboardType: TextInputType.number,
+                autofocus: true,
                 onChanged: (_) => setD(() {}),
                 decoration: InputDecoration(
                   labelText: tr('台數'),
@@ -2018,20 +2023,35 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
                 ),
               ),
               SizedBox(height: 12),
-              TextField(
-                controller: priceController,
-                keyboardType: TextInputType.number,
-                onChanged: (_) => setD(() {}),
-                decoration: InputDecoration(
-                  labelText: tr('每台單價'),
-                  prefixText: '\$ ',
-                  border: OutlineInputBorder(),
+              if (price <= 0 && !editPrice)
+                Text(tr('⚠ 還沒設定單價，請先到設定頁設定「每台預設單價」'),
+                    style: TextStyle(color: Colors.red))
+              else if (!editPrice)
+                Row(
+                  children: [
+                    Text(tr('每台單價 {0}', [fmtMoney(price)]),
+                        style: TextStyle(fontSize: 15, color: Colors.grey.shade700)),
+                    TextButton(
+                      onPressed: () => setD(() => editPrice = true),
+                      child: Text(tr('改單價')),
+                    ),
+                  ],
+                )
+              else
+                TextField(
+                  controller: priceController,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setD(() {}),
+                  decoration: InputDecoration(
+                    labelText: tr('每台單價（只改這一筆）'),
+                    prefixText: '\$ ',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
               SizedBox(height: 16),
               Text(tr('小計：{0}', [fmtMoney(tai * price)]),
                   style: TextStyle(
-                      fontSize: 18,
+                      fontSize: 20,
                       fontWeight: FontWeight.bold,
                       color: Colors.green.shade700)),
             ],
