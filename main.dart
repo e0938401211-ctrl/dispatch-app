@@ -451,6 +451,8 @@ class Attendance {
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
   String note; // 管理員備註
+  int tai; // 台數
+  int price; // 每台單價
   Attendance({
     this.docId = '',
     required this.hostessId,
@@ -460,7 +462,10 @@ class Attendance {
     this.inLoc,
     this.outLoc,
     this.note = '',
+    this.tai = 0,
+    this.price = 0,
   });
+  int get amount => tai * price; // 這筆金額小計
 }
 
 enum WorkStatus { notIn, working, off }
@@ -596,6 +601,8 @@ class AppStore extends ChangeNotifier {
           inLoc: _mapToLoc(m['inLoc']),
           outLoc: _mapToLoc(m['outLoc']),
           note: (m['note'] ?? '') as String,
+          tai: (m['tai'] as num?)?.toInt() ?? 0,
+          price: (m['price'] as num?)?.toInt() ?? 0,
         );
       }).toList();
       notifyListeners();
@@ -776,6 +783,14 @@ class AppStore extends ChangeNotifier {
   // 管理員：設定某一筆的備註
   void setNote(Attendance a, String note) {
     _db.collection('attendances').doc(a.docId).update({'note': note.trim()});
+  }
+
+  // 管理員：設定某一筆的台數與單價
+  void setTai(Attendance a, int tai, int price) {
+    _db.collection('attendances').doc(a.docId).update({
+      'tai': tai,
+      'price': price,
+    });
   }
 
   // ---------- 外出地點清單（管理員維護）----------
@@ -1576,6 +1591,13 @@ class RecordsView extends StatelessWidget {
     for (final dayAtts in byDay.values) {
       monthTotal += totalWorked(dayAtts);
     }
+    // 本月台數與業績金額
+    var monthTai = 0;
+    var monthMoney = 0;
+    for (final a in atts) {
+      monthTai += a.tai;
+      monthMoney += a.amount;
+    }
 
     return ListView(
       padding: EdgeInsets.all(16),
@@ -1596,6 +1618,15 @@ class RecordsView extends StatelessWidget {
                 color: Colors.orange),
             SizedBox(width: 8),
             statBox(tr('總工時'), fmtDuration(monthTotal), color: gold),
+          ],
+        ),
+        SizedBox(height: 8),
+        Row(
+          children: [
+            statBox(tr('台數'), tr('{0} 台', [monthTai]),
+                color: Colors.teal),
+            SizedBox(width: 8),
+            statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
           ],
         ),
         sectionTitle(tr('出勤明細')),
@@ -1628,6 +1659,16 @@ class RecordsView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(timeText),
+                  // 台數／金額：小姐和管理員都看得到
+                  if (a.tai > 0)
+                    Padding(
+                      padding: EdgeInsets.only(top: 2),
+                      child: Text(
+                          '🎲 ${a.tai} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
+                          style: TextStyle(
+                              color: Colors.green.shade700,
+                              fontWeight: FontWeight.w600)),
+                    ),
                   // 備註只有管理員（canEdit）看得到，小姐看不到
                   if (canEdit && a.note.isNotEmpty)
                     Padding(
@@ -1647,6 +1688,12 @@ class RecordsView extends StatelessWidget {
                           icon: Icon(Icons.schedule, size: 16),
                           label: Text(working ? tr('幫下班') : tr('改下班')),
                           onPressed: () => editSessionDialog(context, a),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.confirmation_number,
+                              color: Colors.green),
+                          tooltip: tr('台數／金額'),
+                          onPressed: () => editTaiDialog(context, a),
                         ),
                         IconButton(
                           icon: Icon(Icons.edit_note, color: Colors.blue),
@@ -1773,6 +1820,15 @@ class AdminTodayView extends StatelessWidget {
     for (final h in store.approvedHostesses) {
       todaySessions += sessionCount(totalWorked(store.attendancesOnDay(h.id, today)));
     }
+    // 今日結算：全部人今日台數與業績金額
+    var todayTai = 0;
+    var todayMoney = 0;
+    for (final a in store.attendances) {
+      if (businessDay(a.clockIn) == today) {
+        todayTai += a.tai;
+        todayMoney += a.amount;
+      }
+    }
 
     final sorted = store.approvedHostesses..sort((a, b) =>
         statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
@@ -1802,6 +1858,15 @@ class AdminTodayView extends StatelessWidget {
             SizedBox(width: 8),
             statBox(tr('今日總節數'), tr('{0} 節', [todaySessions]),
                 color: Colors.orange),
+          ],
+        ),
+        SizedBox(height: 8),
+        Row(
+          children: [
+            statBox(tr('今日台數'), tr('{0} 台', [todayTai]),
+                color: Colors.teal),
+            SizedBox(width: 8),
+            statBox(tr('今日業績'), fmtMoney(todayMoney), color: Colors.green),
           ],
         ),
         sectionTitle(tr('每個人目前狀態')),
@@ -1900,6 +1965,82 @@ class HostessDetailPage extends StatelessWidget {
 }
 
 // 管理員：編輯某一筆的備註
+// 金額格式：1000 → $1,000
+String fmtMoney(int n) {
+  final s = n.abs().toString();
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+    buf.write(s[i]);
+  }
+  return '${n < 0 ? '-' : ''}\$$buf';
+}
+
+// 管理員：編輯某一筆的台數與單價
+Future<void> editTaiDialog(BuildContext context, Attendance a) async {
+  final taiController =
+      TextEditingController(text: a.tai > 0 ? '${a.tai}' : '');
+  final priceController =
+      TextEditingController(text: a.price > 0 ? '${a.price}' : '');
+  await showDialog(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, setD) {
+        final tai = int.tryParse(taiController.text.trim()) ?? 0;
+        final price = int.tryParse(priceController.text.trim()) ?? 0;
+        return AlertDialog(
+          title: Text(tr('台數／金額')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: taiController,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setD(() {}),
+                decoration: InputDecoration(
+                  labelText: tr('台數'),
+                  suffixText: tr('台'),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              SizedBox(height: 12),
+              TextField(
+                controller: priceController,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setD(() {}),
+                decoration: InputDecoration(
+                  labelText: tr('每台單價'),
+                  prefixText: '\$ ',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              SizedBox(height: 16),
+              Text(tr('小計：{0}', [fmtMoney(tai * price)]),
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green.shade700)),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(tr('取消')),
+            ),
+            TextButton(
+              onPressed: () {
+                store.setTai(a, tai, price);
+                Navigator.pop(dialogContext);
+              },
+              child: Text(tr('儲存')),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
 Future<void> editNoteDialog(BuildContext context, Attendance a) async {
   final controller = TextEditingController(text: a.note);
   await showDialog(
