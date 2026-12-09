@@ -1660,78 +1660,108 @@ class RecordsView extends StatelessWidget {
           return Card(
             color: Colors.white,
             margin: EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: Icon(
-                  a.inLoc != null ? Icons.location_on : Icons.schedule,
-                  color: Colors.orange),
-              title: Text(
-                  a.place.isEmpty
-                      ? fmtDate(day)
-                      : '${fmtDate(day)}　${store.placeLabel(a.place)}',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Column(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(timeText),
-                  // 台數／金額：只有管理員看得到，小姐看不到
-                  if (canEdit && a.tai > 0)
+                  // 上半：圖示 + 日期時間（文字用整個寬度，不會被按鈕擠）
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                          a.inLoc != null
+                              ? Icons.location_on
+                              : Icons.schedule,
+                          color: Colors.orange),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                                a.place.isEmpty
+                                    ? fmtDate(day)
+                                    : '${fmtDate(day)}　${store.placeLabel(a.place)}',
+                                style:
+                                    TextStyle(fontWeight: FontWeight.bold)),
+                            SizedBox(height: 2),
+                            Text(timeText,
+                                style: TextStyle(color: Colors.grey.shade700)),
+                            if (canEdit && a.tai > 0)
+                              Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Text(
+                                    '🎲 ${a.tai} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
+                                    style: TextStyle(
+                                        color: Colors.green.shade700,
+                                        fontWeight: FontWeight.w600)),
+                              ),
+                            if (canEdit && a.note.isNotEmpty)
+                              Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Text('📝 ${a.note}',
+                                    style: TextStyle(
+                                        color: Colors.blue.shade700,
+                                        fontWeight: FontWeight.w500)),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  // 下半：管理員操作按鈕（會自動換行，手機也不會擠）
+                  if (canEdit)
                     Padding(
-                      padding: EdgeInsets.only(top: 2),
-                      child: Text(
-                          '🎲 ${a.tai} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
-                          style: TextStyle(
-                              color: Colors.green.shade700,
-                              fontWeight: FontWeight.w600)),
-                    ),
-                  // 備註只有管理員（canEdit）看得到，小姐看不到
-                  if (canEdit && a.note.isNotEmpty)
-                    Padding(
-                      padding: EdgeInsets.only(top: 2),
-                      child: Text('📝 ${a.note}',
-                          style: TextStyle(
-                              color: Colors.blue.shade700,
-                              fontWeight: FontWeight.w500)),
+                      padding: EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          OutlinedButton.icon(
+                            icon: Icon(Icons.schedule, size: 16),
+                            label: Text(working ? tr('幫下班') : tr('改下班')),
+                            onPressed: () => editSessionDialog(context, a),
+                          ),
+                          OutlinedButton.icon(
+                            icon: Icon(Icons.confirmation_number,
+                                size: 16, color: Colors.green),
+                            label: Text(a.tai > 0 ? '${a.tai} 台' : tr('台數'),
+                                style: TextStyle(color: Colors.green)),
+                            style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: Colors.green)),
+                            onPressed: () => editTaiDialog(context, a),
+                          ),
+                          OutlinedButton.icon(
+                            icon: Icon(Icons.edit_note,
+                                size: 16, color: Colors.blue),
+                            label: Text(tr('備註'),
+                                style: TextStyle(color: Colors.blue)),
+                            style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: Colors.blue)),
+                            onPressed: () => editNoteDialog(context, a),
+                          ),
+                          OutlinedButton.icon(
+                            icon: Icon(Icons.delete,
+                                size: 16, color: Colors.red),
+                            label: Text(tr('刪除'),
+                                style: TextStyle(color: Colors.red)),
+                            style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: Colors.red)),
+                            onPressed: () async {
+                              final ok = await confirmDialog(
+                                  context,
+                                  tr('刪除這筆'),
+                                  tr('確定刪除這筆打卡？\n{0}\n（刪除後無法復原）',
+                                      ['${fmtDate(day)}　$timeText']));
+                              if (ok) store.removeAttendance(a);
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                 ],
               ),
-              trailing: canEdit
-                  ? Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        OutlinedButton.icon(
-                          icon: Icon(Icons.schedule, size: 16),
-                          label: Text(working ? tr('幫下班') : tr('改下班')),
-                          onPressed: () => editSessionDialog(context, a),
-                        ),
-                        OutlinedButton.icon(
-                          icon: Icon(Icons.confirmation_number,
-                              size: 16, color: Colors.green),
-                          label: Text(a.tai > 0 ? '${a.tai} 台' : tr('台數'),
-                              style: TextStyle(color: Colors.green)),
-                          style: OutlinedButton.styleFrom(
-                              side: BorderSide(color: Colors.green)),
-                          onPressed: () => editTaiDialog(context, a),
-                        ),
-                        IconButton(
-                          icon: Icon(Icons.edit_note, color: Colors.blue),
-                          tooltip: tr('備註'),
-                          onPressed: () => editNoteDialog(context, a),
-                        ),
-                        IconButton(
-                          icon: Icon(Icons.delete, color: Colors.red),
-                          tooltip: tr('刪除這筆'),
-                          onPressed: () async {
-                            final ok = await confirmDialog(
-                                context,
-                                tr('刪除這筆'),
-                                tr('確定刪除這筆打卡？\n{0}\n（刪除後無法復原）',
-                                    ['${fmtDate(day)}　$timeText']));
-                            if (ok) store.removeAttendance(a);
-                          },
-                        ),
-                      ],
-                    )
-                  : null,
             ),
           );
         }),
