@@ -451,7 +451,7 @@ class Attendance {
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
   String note; // 管理員備註
-  int tai; // 台數
+  double tai; // 台數（可小數，例如 1.5）
   int price; // 每台單價
   Attendance({
     this.docId = '',
@@ -465,7 +465,7 @@ class Attendance {
     this.tai = 0,
     this.price = 0,
   });
-  int get amount => tai * price; // 這筆金額小計
+  int get amount => (tai * price).round(); // 這筆金額小計（半台算一半）
 }
 
 enum WorkStatus { notIn, working, off }
@@ -603,7 +603,7 @@ class AppStore extends ChangeNotifier {
           inLoc: _mapToLoc(m['inLoc']),
           outLoc: _mapToLoc(m['outLoc']),
           note: (m['note'] ?? '') as String,
-          tai: (m['tai'] as num?)?.toInt() ?? 0,
+          tai: (m['tai'] as num?)?.toDouble() ?? 0,
           price: (m['price'] as num?)?.toInt() ?? 0,
         );
       }).toList();
@@ -797,7 +797,7 @@ class AppStore extends ChangeNotifier {
   }
 
   // 管理員：設定某一筆的台數與單價
-  void setTai(Attendance a, int tai, int price) {
+  void setTai(Attendance a, double tai, int price) {
     _db.collection('attendances').doc(a.docId).update({
       'tai': tai,
       'price': price,
@@ -1603,7 +1603,7 @@ class RecordsView extends StatelessWidget {
       monthTotal += totalWorked(dayAtts);
     }
     // 本月台數與業績金額
-    var monthTai = 0;
+    var monthTai = 0.0;
     var monthMoney = 0;
     for (final a in atts) {
       monthTai += a.tai;
@@ -1636,7 +1636,7 @@ class RecordsView extends StatelessWidget {
           SizedBox(height: 8),
           Row(
             children: [
-              statBox(tr('台數'), tr('{0} 台', [monthTai]),
+              statBox(tr('台數'), tr('{0} 台', [fmtTai(monthTai)]),
                   color: Colors.teal),
               SizedBox(width: 8),
               statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
@@ -1692,7 +1692,7 @@ class RecordsView extends StatelessWidget {
                               Padding(
                                 padding: EdgeInsets.only(top: 2),
                                 child: Text(
-                                    '🎲 ${a.tai} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
+                                    '🎲 ${fmtTai(a.tai)} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
                                     style: TextStyle(
                                         color: Colors.green.shade700,
                                         fontWeight: FontWeight.w600)),
@@ -1726,7 +1726,8 @@ class RecordsView extends StatelessWidget {
                           OutlinedButton.icon(
                             icon: Icon(Icons.confirmation_number,
                                 size: 16, color: Colors.green),
-                            label: Text(a.tai > 0 ? '${a.tai} 台' : tr('台數'),
+                            label: Text(
+                                a.tai > 0 ? '${fmtTai(a.tai)} 台' : tr('台數'),
                                 style: TextStyle(color: Colors.green)),
                             style: OutlinedButton.styleFrom(
                                 side: BorderSide(color: Colors.green)),
@@ -1868,7 +1869,7 @@ class AdminTodayView extends StatelessWidget {
       todaySessions += sessionCount(totalWorked(store.attendancesOnDay(h.id, today)));
     }
     // 今日結算：全部人今日台數與業績金額
-    var todayTai = 0;
+    var todayTai = 0.0;
     var todayMoney = 0;
     for (final a in store.attendances) {
       if (businessDay(a.clockIn) == today) {
@@ -1910,7 +1911,7 @@ class AdminTodayView extends StatelessWidget {
         SizedBox(height: 8),
         Row(
           children: [
-            statBox(tr('今日台數'), tr('{0} 台', [todayTai]),
+            statBox(tr('今日台數'), tr('{0} 台', [fmtTai(todayTai)]),
                 color: Colors.teal),
             SizedBox(width: 8),
             statBox(tr('今日業績'), fmtMoney(todayMoney), color: Colors.green),
@@ -2012,6 +2013,12 @@ class HostessDetailPage extends StatelessWidget {
 }
 
 // 管理員：編輯某一筆的備註
+// 台數格式：2 → "2"，1.5 → "1.5"
+String fmtTai(double t) {
+  if (t == t.roundToDouble()) return t.toInt().toString();
+  return t.toString();
+}
+
 // 金額格式：1000 → $1,000
 String fmtMoney(int n) {
   final s = n.abs().toString();
@@ -2026,7 +2033,7 @@ String fmtMoney(int n) {
 // 管理員：編輯某一筆的台數（單價自動用設定頁的預設單價，不用手動打）
 Future<void> editTaiDialog(BuildContext context, Attendance a) async {
   final taiController =
-      TextEditingController(text: a.tai > 0 ? '${a.tai}' : '');
+      TextEditingController(text: a.tai > 0 ? fmtTai(a.tai) : '');
   // 設定頁的兩種預設單價（去掉 0 和重複）
   final presets = <int>[];
   for (final p in [store.defaultPrice, store.defaultPrice2]) {
@@ -2041,7 +2048,7 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setD) {
-        final tai = int.tryParse(taiController.text.trim()) ?? 0;
+        final tai = double.tryParse(taiController.text.trim()) ?? 0;
         if (custom) price = int.tryParse(priceController.text.trim()) ?? 0;
         return AlertDialog(
           title: Text(tr('記台數')),
@@ -2049,14 +2056,15 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 只要填台數，金額自動算
+              // 只要填台數，金額自動算（可輸入小數，例如 1.5）
               TextField(
                 controller: taiController,
-                keyboardType: TextInputType.number,
+                keyboardType:
+                    TextInputType.numberWithOptions(decimal: true),
                 autofocus: true,
                 onChanged: (_) => setD(() {}),
                 decoration: InputDecoration(
-                  labelText: tr('台數'),
+                  labelText: tr('台數（可小數，例如 1.5）'),
                   suffixText: tr('台'),
                   border: OutlineInputBorder(),
                 ),
@@ -2104,7 +2112,7 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
                   ),
               ],
               SizedBox(height: 16),
-              Text(tr('小計：{0}', [fmtMoney(tai * price)]),
+              Text(tr('小計：{0}', [fmtMoney((tai * price).round())]),
                   style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
