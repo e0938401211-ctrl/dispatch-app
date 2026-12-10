@@ -453,6 +453,7 @@ class Attendance {
   String note; // 管理員備註
   double tai; // 台數（可小數，例如 1.5）
   int price; // 每台單價
+  int adjust; // 微調金額（半台加成等，可正可負）
   Attendance({
     this.docId = '',
     required this.hostessId,
@@ -464,8 +465,9 @@ class Attendance {
     this.note = '',
     this.tai = 0,
     this.price = 0,
+    this.adjust = 0,
   });
-  int get amount => (tai * price).round(); // 這筆金額小計（半台算一半）
+  int get amount => (tai * price).round() + adjust; // 小計＝台數×單價＋微調
 }
 
 enum WorkStatus { notIn, working, off }
@@ -605,6 +607,7 @@ class AppStore extends ChangeNotifier {
           note: (m['note'] ?? '') as String,
           tai: (m['tai'] as num?)?.toDouble() ?? 0,
           price: (m['price'] as num?)?.toInt() ?? 0,
+          adjust: (m['adjust'] as num?)?.toInt() ?? 0,
         );
       }).toList();
       notifyListeners();
@@ -796,11 +799,12 @@ class AppStore extends ChangeNotifier {
     _db.collection('attendances').doc(a.docId).update({'note': note.trim()});
   }
 
-  // 管理員：設定某一筆的台數與單價
-  void setTai(Attendance a, double tai, int price) {
+  // 管理員：設定某一筆的台數、單價與微調金額
+  void setTai(Attendance a, double tai, int price, int adjust) {
     _db.collection('attendances').doc(a.docId).update({
       'tai': tai,
       'price': price,
+      'adjust': adjust,
     });
   }
 
@@ -1692,7 +1696,7 @@ class RecordsView extends StatelessWidget {
                               Padding(
                                 padding: EdgeInsets.only(top: 2),
                                 child: Text(
-                                    '🎲 ${fmtTai(a.tai)} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amount)}',
+                                    '🎲 ${fmtTai(a.tai)} 台 × ${fmtMoney(a.price)}${a.adjust != 0 ? (a.adjust > 0 ? ' ＋${fmtMoney(a.adjust)}' : ' −${fmtMoney(-a.adjust)}') : ''} = ${fmtMoney(a.amount)}',
                                     style: TextStyle(
                                         color: Colors.green.shade700,
                                         fontWeight: FontWeight.w600)),
@@ -2044,6 +2048,7 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
   // 若這筆單價不在預設清單裡，就當成「自訂」
   bool custom = price > 0 && !presets.contains(price);
   final priceController = TextEditingController(text: price > 0 ? '$price' : '');
+  int adjust = a.adjust; // 微調金額
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
@@ -2111,10 +2116,44 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
                     ),
                   ),
               ],
+              SizedBox(height: 14),
+              // 微調金額：半台加成等（可 +50 / +100 / -50 / 歸零）
+              Text(tr('微調金額（半台加成等）'),
+                  style: TextStyle(fontSize: 14, color: Colors.grey.shade700)),
+              SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton(
+                      onPressed: () => setD(() => adjust += 50),
+                      child: Text('+50')),
+                  OutlinedButton(
+                      onPressed: () => setD(() => adjust += 100),
+                      child: Text('+100')),
+                  OutlinedButton(
+                      onPressed: () => setD(() => adjust -= 50),
+                      child: Text('−50')),
+                  TextButton(
+                      onPressed: () => setD(() => adjust = 0),
+                      child: Text(tr('歸零'))),
+                  if (adjust != 0)
+                    Text(
+                        adjust > 0
+                            ? '＋${fmtMoney(adjust)}'
+                            : '−${fmtMoney(-adjust)}',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: adjust > 0 ? Colors.green : Colors.red)),
+                ],
+              ),
               SizedBox(height: 16),
-              Text(tr('小計：{0}', [fmtMoney((tai * price).round())]),
+              Text(
+                  tr('小計：{0}',
+                      [fmtMoney((tai * price).round() + adjust)]),
                   style: TextStyle(
-                      fontSize: 20,
+                      fontSize: 22,
                       fontWeight: FontWeight.bold,
                       color: Colors.green.shade700)),
             ],
@@ -2126,7 +2165,7 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
             ),
             TextButton(
               onPressed: () {
-                store.setTai(a, tai, price);
+                store.setTai(a, tai, price, adjust);
                 Navigator.pop(dialogContext);
               },
               child: Text(tr('儲存')),
