@@ -1856,126 +1856,196 @@ class _AdminHomeState extends State<AdminHome> {
 }
 
 // 今日總覽
-class AdminTodayView extends StatelessWidget {
+class AdminTodayView extends StatefulWidget {
   AdminTodayView({super.key});
+  @override
+  State<AdminTodayView> createState() => _AdminTodayViewState();
+}
+
+class _AdminTodayViewState extends State<AdminTodayView> {
+  DateTime sel = businessDay(DateTime.now()); // 目前看哪一天
 
   @override
   Widget build(BuildContext context) {
     final today = businessDay(DateTime.now());
-    final statuses = {
-      for (final h in store.approvedHostesses) h.id: store.statusOf(h.id),
-    };
-    int count(WorkStatus s) => statuses.values.where((x) => x == s).length;
-    final cameToday = statuses.length - count(WorkStatus.notIn);
-    // 今日總節數：每個人今日工時換算節數（2 小時 1 節）再加總
-    var todaySessions = 0;
+    final isToday = sel == today;
+
+    // 選定那天的統計
+    var cameCount = 0, totalSessions = 0, totalMoney = 0;
+    var totalTai = 0.0;
+    var totalDur = Duration.zero;
     for (final h in store.approvedHostesses) {
-      todaySessions += sessionCount(totalWorked(store.attendancesOnDay(h.id, today)));
-    }
-    // 今日結算：全部人今日台數與業績金額
-    var todayTai = 0.0;
-    var todayMoney = 0;
-    for (final a in store.attendances) {
-      if (businessDay(a.clockIn) == today) {
-        todayTai += a.tai;
-        todayMoney += a.amount;
+      final atts = store.attendancesOnDay(h.id, sel);
+      if (atts.isEmpty) continue;
+      cameCount++;
+      final dur = totalWorked(atts);
+      totalDur += dur;
+      totalSessions += sessionCount(dur);
+      for (final a in atts) {
+        totalTai += a.tai;
+        totalMoney += a.amount;
       }
     }
 
-    final sorted = store.approvedHostesses..sort((a, b) =>
-        statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
+    // 今天用即時狀態排序；其他天把有上班的排前面
+    final statuses = {
+      for (final h in store.approvedHostesses) h.id: store.statusOf(h.id),
+    };
+    final sorted = [...store.approvedHostesses];
+    if (isToday) {
+      sorted.sort((a, b) =>
+          statuses[a.id]!.sortRank.compareTo(statuses[b.id]!.sortRank));
+    } else {
+      sorted.sort((a, b) {
+        final aw = store.attendancesOnDay(a.id, sel).isNotEmpty ? 0 : 1;
+        final bw = store.attendancesOnDay(b.id, sel).isNotEmpty ? 0 : 1;
+        return aw.compareTo(bw);
+      });
+    }
+    int liveCount(WorkStatus s) =>
+        statuses.values.where((x) => x == s).length;
 
     return ListView(
       padding: EdgeInsets.all(16),
       children: [
-        Text(tr('今日 {0}', [fmtDate(today)]),
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        SizedBox(height: 8),
+        // 日期切換列：← 日期 →（不能看到未來）
         Row(
           children: [
-            statBox(tr('今日上班'), tr('{0} 人', [cameToday]), color: gold),
-            SizedBox(width: 8),
-            statBox(tr('工作中'), tr('{0} 人', [count(WorkStatus.working)]),
-                color: Colors.green),
-            SizedBox(width: 8),
-            statBox(tr('已下班'), tr('{0} 人', [count(WorkStatus.off)]),
-                color: Colors.blueGrey),
+            IconButton(
+              icon: Icon(Icons.chevron_left),
+              tooltip: tr('前一天'),
+              onPressed: () => setState(
+                  () => sel = sel.subtract(const Duration(days: 1))),
+            ),
+            Expanded(
+              child: Text(
+                isToday
+                    ? tr('今日 {0}', [fmtDate(sel)])
+                    : fmtDate(sel),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+            IconButton(
+              icon: Icon(Icons.chevron_right),
+              tooltip: tr('後一天'),
+              onPressed: isToday
+                  ? null
+                  : () => setState(
+                      () => sel = sel.add(const Duration(days: 1))),
+            ),
           ],
         ),
+        if (!isToday)
+          Center(
+            child: TextButton.icon(
+              icon: Icon(Icons.today, size: 18),
+              label: Text(tr('回今天')),
+              onPressed: () => setState(() => sel = today),
+            ),
+          ),
         SizedBox(height: 8),
         Row(
           children: [
-            statBox(tr('未上班'), tr('{0} 人', [count(WorkStatus.notIn)]),
-                color: Colors.grey),
+            statBox(tr('上班人數'), tr('{0} 人', [cameCount]), color: gold),
             SizedBox(width: 8),
-            statBox(tr('今日總節數'), tr('{0} 節', [todaySessions]),
+            statBox(tr('總節數'), tr('{0} 節', [totalSessions]),
                 color: Colors.orange),
+            SizedBox(width: 8),
+            statBox(tr('總工時'), fmtDuration(totalDur), color: Colors.brown),
           ],
         ),
         SizedBox(height: 8),
         Row(
           children: [
-            statBox(tr('今日台數'), tr('{0} 台', [fmtTai(todayTai)]),
+            statBox(tr('台數'), tr('{0} 台', [fmtTai(totalTai)]),
                 color: Colors.teal),
             SizedBox(width: 8),
-            statBox(tr('今日業績'), fmtMoney(todayMoney), color: Colors.green),
+            statBox(tr('業績'), fmtMoney(totalMoney), color: Colors.green),
           ],
         ),
-        sectionTitle(tr('每個人目前狀態')),
+        // 今天才顯示即時「工作中／未上班」
+        if (isToday) ...[
+          SizedBox(height: 8),
+          Row(
+            children: [
+              statBox(tr('工作中'),
+                  tr('{0} 人', [liveCount(WorkStatus.working)]),
+                  color: Colors.green),
+              SizedBox(width: 8),
+              statBox(tr('未上班'),
+                  tr('{0} 人', [liveCount(WorkStatus.notIn)]),
+                  color: Colors.grey),
+            ],
+          ),
+        ],
+        sectionTitle(isToday ? tr('每個人目前狀態') : tr('當天每個人')),
         ...sorted.map((h) {
+          final atts = store.attendancesOnDay(h.id, sel);
+          final total = totalWorked(atts);
+          final worked = atts.isNotEmpty;
           final status = statuses[h.id]!;
-          final day = today;
-          final todayAtts = store.attendancesOnDay(h.id, day);
           final open = store.openAttendance(h.id);
-          // 今日工時合計（處理忘記下班／重疊，和「統計」頁同一套算法）
-          final total = totalWorked(todayAtts);
+
           String detail;
-          switch (status) {
-            case WorkStatus.notIn:
-              detail = tr('尚未上班');
-              break;
-            case WorkStatus.working:
-              final warn =
-                  isOutOfRange(open!.inLoc) ? tr('\n⚠ 上班不在店家範圍') : '';
-              // 已上班＝目前這節；今日＝今天累計，換算成「N 節 + 尾數」
-              detail = tr('工作中・上班 {0}・已上班 {1}・今日 {2}{3}', [
-                fmtTime(open.clockIn),
-                fmtDuration(shiftDuration(open)),
-                fmtSessions(total),
-                warn,
-              ]);
-              break;
-            case WorkStatus.off:
-              detail = tr('今日 {0}', [fmtSessions(total)]);
-              break;
+          if (isToday) {
+            switch (status) {
+              case WorkStatus.notIn:
+                detail = tr('尚未上班');
+                break;
+              case WorkStatus.working:
+                final warn =
+                    isOutOfRange(open!.inLoc) ? tr('\n⚠ 上班不在店家範圍') : '';
+                detail = tr('工作中・上班 {0}・已上班 {1}・今日 {2}{3}', [
+                  fmtTime(open.clockIn),
+                  fmtDuration(shiftDuration(open)),
+                  fmtSessions(total),
+                  warn,
+                ]);
+                break;
+              case WorkStatus.off:
+                detail = tr('今日 {0}', [fmtSessions(total)]);
+                break;
+            }
+          } else {
+            detail = worked ? fmtSessions(total) : tr('沒有上班');
           }
+          // 非今天：沒上班的淡化顯示
+          final dim = !isToday && !worked;
+
           return Card(
             color: Colors.white,
             margin: EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: status.color,
-                foregroundColor: Colors.white,
-                child: Text(h.name.isEmpty ? '?' : h.name.substring(0, 1)),
-              ),
-              title: Text(h.name),
-              subtitle: Text(detail),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 這個人今天的節數（大字），方便一眼看
-                  Text(tr('{0} 節', [sessionCount(total)]),
-                      style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.orange.shade800)),
-                  SizedBox(width: 10),
-                  StatusChip(status: status),
-                ],
-              ),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => HostessDetailPage(hostess: h)),
+            child: Opacity(
+              opacity: dim ? 0.5 : 1,
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor:
+                      isToday ? status.color : (worked ? gold : Colors.grey),
+                  foregroundColor: Colors.white,
+                  child: Text(h.name.isEmpty ? '?' : h.name.substring(0, 1)),
+                ),
+                title: Text(h.name),
+                subtitle: Text(detail),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(tr('{0} 節', [sessionCount(total)]),
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.orange.shade800)),
+                    if (isToday) ...[
+                      SizedBox(width: 10),
+                      StatusChip(status: status),
+                    ],
+                  ],
+                ),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => HostessDetailPage(hostess: h)),
+                ),
               ),
             ),
           );
