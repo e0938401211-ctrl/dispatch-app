@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -424,12 +425,18 @@ class Hostess {
   String phone;
   String password;
   bool approved; // 自己註冊的帳號要管理員核准才能登入
+  double? liveLat; // 即時定位（App 開著時每隔幾秒更新）
+  double? liveLng;
+  DateTime? liveAt; // 最後更新時間
   Hostess({
     required this.id,
     required this.name,
     required this.phone,
     required this.password,
     this.approved = true,
+    this.liveLat,
+    this.liveLng,
+    this.liveAt,
   });
 }
 
@@ -587,6 +594,9 @@ class AppStore extends ChangeNotifier {
           phone: (m['phone'] ?? '') as String,
           password: (m['password'] ?? '') as String,
           approved: (m['approved'] ?? true) as bool,
+          liveLat: (m['liveLat'] as num?)?.toDouble(),
+          liveLng: (m['liveLng'] as num?)?.toDouble(),
+          liveAt: _toDate(m['liveAt']),
         );
       }).toList();
       hostessesLoaded = true;
@@ -883,6 +893,15 @@ class AppStore extends ChangeNotifier {
     _db.collection('hostesses').doc(h.id).update({'approved': true});
   }
 
+  // 即時定位：App 開著時小姐自己回報位置
+  void updateLiveLocation(String hostessId, LocationPoint loc) {
+    _db.collection('hostesses').doc(hostessId).update({
+      'liveLat': loc.lat,
+      'liveLng': loc.lng,
+      'liveAt': Timestamp.fromDate(DateTime.now()),
+    });
+  }
+
   void updateHostess(Hostess h, String name, String phone, String password) {
     final data = <String, dynamic>{'name': name, 'phone': phone};
     if (password.isNotEmpty) data['password'] = hashPw(password); // 空白 = 不改密碼
@@ -959,6 +978,22 @@ Future<LocationPoint?> getCurrentLocation(BuildContext context) async {
     if (error != null) toast(context, error);
   }
   return result;
+}
+
+// 安靜取得位置（不跳任何視窗），給「即時定位」背景更新用
+Future<LocationPoint?> getLocationSilent() async {
+  try {
+    final pos = await Geolocator.getCurrentPosition(
+      locationSettings: LocationSettings(
+        accuracy: LocationAccuracy.best,
+        timeLimit: Duration(seconds: 15),
+      ),
+    );
+    return LocationPoint(
+        lat: pos.latitude, lng: pos.longitude, accuracy: pos.accuracy);
+  } catch (_) {
+    return null;
+  }
 }
 
 // 在 Google 地圖打開位置
@@ -1328,6 +1363,30 @@ class HostessHome extends StatefulWidget {
 
 class _HostessHomeState extends State<HostessHome> {
   int tab = 0;
+  Timer? _liveTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _reportLocation(); // 一進來先回報一次
+    // 即時定位：App 開著、上班中時，每 20 秒回報一次位置
+    _liveTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      _reportLocation();
+    });
+  }
+
+  Future<void> _reportLocation() async {
+    // 只有「上班中」才回報，省電也保護隱私
+    if (store.openAttendance(widget.hostess.id) == null) return;
+    final loc = await getLocationSilent();
+    if (loc != null) store.updateLiveLocation(widget.hostess.id, loc);
+  }
+
+  @override
+  void dispose() {
+    _liveTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2929,11 +2988,36 @@ class MapView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 整理出每位小姐今天最後的位置
-    final people = <({Hostess h, TimelineEvent ev})>[];
+    // 整理每位小姐的位置：上班中且有即時定位就用即時的，否則用今天最後一次打卡位置
+    final people = <({
+      Hostess h,
+      LocationPoint loc,
+      bool live,
+      DateTime time,
+      String label
+    })>[];
     for (final h in store.approvedHostesses) {
-      final ev = store.lastLocationToday(h.id);
-      if (ev != null) people.add((h: h, ev: ev));
+      final working = store.statusOf(h.id) == WorkStatus.working;
+      if (working && h.liveLat != null && h.liveLng != null) {
+        people.add((
+          h: h,
+          loc: LocationPoint(lat: h.liveLat!, lng: h.liveLng!, accuracy: 0),
+          live: true,
+          time: h.liveAt ?? DateTime.now(),
+          label: tr('即時位置')
+        ));
+      } else {
+        final ev = store.lastLocationToday(h.id);
+        if (ev != null && ev.loc != null) {
+          people.add((
+            h: h,
+            loc: ev.loc!,
+            live: false,
+            time: ev.time,
+            label: ev.label
+          ));
+        }
+      }
     }
 
     // 決定地圖中心：優先用店家，其次用第一個人的位置，再不然用預設（台北）
@@ -2942,7 +3026,7 @@ class MapView extends StatelessWidget {
     if (store.hasStoreLocation) {
       center = LatLng(store.storeLat!, store.storeLng!);
     } else if (people.isNotEmpty) {
-      center = LatLng(people.first.ev.loc!.lat, people.first.ev.loc!.lng);
+      center = LatLng(people.first.loc.lat, people.first.loc.lng);
     } else {
       center = LatLng(25.0330, 121.5654); // 台北
       zoom = 12;
@@ -2973,7 +3057,7 @@ class MapView extends StatelessWidget {
 
     // 每位小姐
     for (final p in people) {
-      final loc = p.ev.loc!;
+      final loc = p.loc;
       final status = store.statusOf(p.h.id);
       markers.add(Marker(
         point: LatLng(loc.lat, loc.lng),
@@ -2985,8 +3069,8 @@ class MapView extends StatelessWidget {
             builder: (c) => AlertDialog(
               title: Text(p.h.name),
               content: Text(
-                '${p.ev.label}\n'
-                '${fmtTime(p.ev.time)}・${locationText(loc)}',
+                '${p.live ? "🟢 即時位置" : p.label}\n'
+                '${fmtTime(p.time)}・${locationText(loc)}',
               ),
               actions: [
                 TextButton(
@@ -3012,7 +3096,7 @@ class MapView extends StatelessWidget {
                   color: status.color,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(p.h.name,
+                child: Text(p.live ? '🟢 ${p.h.name}' : p.h.name,
                     style: TextStyle(
                         color: Colors.white,
                         fontSize: 12,
@@ -3065,7 +3149,7 @@ class MapView extends StatelessWidget {
               child: Text(
                 people.isEmpty
                     ? tr('今天還沒有人打卡定位')
-                    : tr('顯示 {0} 位的最後打卡位置（非即時追蹤）', [people.length]),
+                    : tr('🟢＝即時位置（App 開著才會更新）｜共 {0} 位', [people.length]),
                 style: TextStyle(fontSize: 13),
               ),
             ),
