@@ -461,6 +461,7 @@ class Attendance {
   double tai; // 台數（可小數，例如 1.5）
   int price; // 每台單價
   int adjust; // 微調金額（半台加成等，可正可負）
+  bool settled; // 是否已結清
   Attendance({
     this.docId = '',
     required this.hostessId,
@@ -473,6 +474,7 @@ class Attendance {
     this.tai = 0,
     this.price = 0,
     this.adjust = 0,
+    this.settled = false,
   });
   int get amount => (tai * price).round() + adjust; // 小計＝台數×單價＋微調
 }
@@ -618,6 +620,7 @@ class AppStore extends ChangeNotifier {
           tai: (m['tai'] as num?)?.toDouble() ?? 0,
           price: (m['price'] as num?)?.toInt() ?? 0,
           adjust: (m['adjust'] as num?)?.toInt() ?? 0,
+          settled: (m['settled'] ?? false) as bool,
         );
       }).toList();
       notifyListeners();
@@ -802,6 +805,11 @@ class AppStore extends ChangeNotifier {
   // 管理員：刪除某一筆打卡紀錄
   void removeAttendance(Attendance a) {
     _db.collection('attendances').doc(a.docId).delete();
+  }
+
+  // 管理員：標記已結清／未結清
+  void setSettled(Attendance a, bool settled) {
+    _db.collection('attendances').doc(a.docId).update({'settled': settled});
   }
 
   // 管理員：設定某一筆的備註
@@ -1668,9 +1676,11 @@ class RecordsView extends StatelessWidget {
     // 本月台數與業績金額
     var monthTai = 0.0;
     var monthMoney = 0;
+    var monthUnsettled = 0; // 未結清金額
     for (final a in atts) {
       monthTai += a.tai;
       monthMoney += a.amount;
+      if (!a.settled) monthUnsettled += a.amount;
     }
 
     return ListView(
@@ -1703,6 +1713,9 @@ class RecordsView extends StatelessWidget {
                   color: Colors.teal),
               SizedBox(width: 8),
               statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
+              SizedBox(width: 8),
+              statBox(tr('未結清'), fmtMoney(monthUnsettled),
+                  color: monthUnsettled > 0 ? Colors.red : Colors.green),
             ],
           ),
         ],
@@ -1721,7 +1734,7 @@ class RecordsView extends StatelessWidget {
                   fmtDuration(shiftDuration(a))
                 ]);
           return Card(
-            color: Colors.white,
+            color: (canEdit && a.settled) ? Color(0xFFE9F7EC) : Colors.white,
             margin: EdgeInsets.only(bottom: 8),
             child: Padding(
               padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -1768,6 +1781,27 @@ class RecordsView extends StatelessWidget {
                                         color: Colors.blue.shade700,
                                         fontWeight: FontWeight.w500)),
                               ),
+                            // 結清狀態（管理員看得到）
+                            if (canEdit)
+                              Padding(
+                                padding: EdgeInsets.only(top: 4),
+                                child: Container(
+                                  padding: EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: a.settled
+                                        ? Colors.green
+                                        : Colors.orange.shade700,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                      a.settled ? tr('✓ 已結清') : tr('● 未結清'),
+                                      style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold)),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1804,6 +1838,30 @@ class RecordsView extends StatelessWidget {
                             style: OutlinedButton.styleFrom(
                                 side: BorderSide(color: Colors.blue)),
                             onPressed: () => editNoteDialog(context, a),
+                          ),
+                          // 結清切換
+                          OutlinedButton.icon(
+                            icon: Icon(
+                                a.settled
+                                    ? Icons.undo
+                                    : Icons.check_circle,
+                                size: 16,
+                                color: a.settled
+                                    ? Colors.orange.shade800
+                                    : Colors.green),
+                            label: Text(
+                                a.settled ? tr('改未結清') : tr('標記結清'),
+                                style: TextStyle(
+                                    color: a.settled
+                                        ? Colors.orange.shade800
+                                        : Colors.green)),
+                            style: OutlinedButton.styleFrom(
+                                side: BorderSide(
+                                    color: a.settled
+                                        ? Colors.orange.shade800
+                                        : Colors.green)),
+                            onPressed: () =>
+                                store.setSettled(a, !a.settled),
                           ),
                           OutlinedButton.icon(
                             icon: Icon(Icons.delete,
