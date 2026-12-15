@@ -425,6 +425,7 @@ class Hostess {
   String phone;
   String password;
   bool approved; // 自己註冊的帳號要管理員核准才能登入
+  bool active; // 是否啟用中（停用＝封存，但紀錄保留）
   double? liveLat; // 即時定位（App 開著時每隔幾秒更新）
   double? liveLng;
   DateTime? liveAt; // 最後更新時間
@@ -434,6 +435,7 @@ class Hostess {
     required this.phone,
     required this.password,
     this.approved = true,
+    this.active = true,
     this.liveLat,
     this.liveLng,
     this.liveAt,
@@ -596,6 +598,7 @@ class AppStore extends ChangeNotifier {
           phone: (m['phone'] ?? '') as String,
           password: (m['password'] ?? '') as String,
           approved: (m['approved'] ?? true) as bool,
+          active: (m['active'] ?? true) as bool,
           liveLat: (m['liveLat'] as num?)?.toDouble(),
           liveLng: (m['liveLng'] as num?)?.toDouble(),
           liveAt: _toDate(m['liveAt']),
@@ -870,8 +873,13 @@ class AppStore extends ChangeNotifier {
 
   // ---------- 名單管理 ----------
   // 已核准的人（今日、統計只算這些人）
+  // 名單＝已核准且啟用中
   List<Hostess> get approvedHostesses =>
-      hostesses.where((h) => h.approved).toList();
+      hostesses.where((h) => h.approved && h.active).toList();
+
+  // 已停用（封存）：紀錄保留，從日常名單隱藏
+  List<Hostess> get archivedHostesses =>
+      hostesses.where((h) => h.approved && !h.active).toList();
 
   // 等待核准的新註冊
   List<Hostess> get pendingHostesses =>
@@ -925,6 +933,16 @@ class AppStore extends ChangeNotifier {
 
   void removeHostess(Hostess h) {
     _db.collection('hostesses').doc(h.id).delete();
+  }
+
+  // 停用（封存）：從名單隱藏，但紀錄保留
+  void archiveHostess(Hostess h) {
+    _db.collection('hostesses').doc(h.id).update({'active': false});
+  }
+
+  // 復原：重新啟用
+  void restoreHostess(Hostess h) {
+    _db.collection('hostesses').doc(h.id).update({'active': true});
   }
 }
 
@@ -1163,6 +1181,10 @@ class _LoginPageState extends State<LoginPage> {
       }
       if (!h.approved) {
         toast(context, tr('帳號審核中，請等管理員核准'));
+        return;
+      }
+      if (!h.active) {
+        toast(context, tr('此帳號已停用，請聯絡管理員'));
         return;
       }
       _saveRemembered(account, password);
@@ -2788,17 +2810,77 @@ class RosterView extends StatelessWidget {
                       onPressed: () => editHostessDialog(context, h),
                     ),
                     IconButton(
-                      icon: Icon(Icons.delete, color: Colors.red),
+                      icon: Icon(Icons.archive_outlined,
+                          color: Colors.orange.shade800),
+                      tooltip: tr('停用'),
                       onPressed: () async {
                         final ok = await confirmDialog(
-                            context, tr('刪除'), tr('確定要刪除「{0}」嗎？\n（過去的紀錄會保留）', [h.name]));
-                        if (ok) store.removeHostess(h);
+                            context,
+                            tr('停用'),
+                            tr('把「{0}」從名單移除？\n紀錄都會保留，之後可在「已停用」裡查看或復原。',
+                                [h.name]));
+                        if (ok) store.archiveHostess(h);
                       },
                     ),
                   ],
                 ),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => HostessDetailPage(hostess: h)),
+                ),
               ),
             )),
+
+        // ---------- 已停用（封存，紀錄保留） ----------
+        if (store.archivedHostesses.isNotEmpty) ...[
+          SizedBox(height: 20),
+          Text(tr('已停用（{0}）', [store.archivedHostesses.length]),
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey)),
+          Text(tr('已從名單移除，但紀錄保留；點名字可看紀錄'),
+              style: TextStyle(fontSize: 13, color: Colors.grey)),
+          SizedBox(height: 8),
+          ...store.archivedHostesses.map((h) => Card(
+                color: Colors.grey.shade100,
+                margin: EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  leading: avatar(h, Colors.grey.shade400),
+                  title: Text(h.name,
+                      style: TextStyle(color: Colors.grey.shade700)),
+                  subtitle: Text(h.phone),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton.icon(
+                        icon: Icon(Icons.restore, size: 18),
+                        label: Text(tr('復原')),
+                        onPressed: () => store.restoreHostess(h),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.delete_forever, color: Colors.red),
+                        tooltip: tr('永久刪除'),
+                        onPressed: () async {
+                          final ok = await confirmDialog(
+                              context,
+                              tr('永久刪除'),
+                              tr('永久刪除「{0}」？\n（此帳號會完全消失，無法復原）',
+                                  [h.name]));
+                          if (ok) store.removeHostess(h);
+                        },
+                      ),
+                    ],
+                  ),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => HostessDetailPage(hostess: h)),
+                  ),
+                ),
+              )),
+        ],
       ],
     );
   }
