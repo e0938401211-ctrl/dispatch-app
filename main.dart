@@ -256,6 +256,23 @@ Future<String> sendDiscordNotify(String message) async {
   }
 }
 
+// 快滿 2 小時（一節）前 10 分鐘提醒：在 1:50、3:50、5:50… 時各發一次 Discord 通知
+// 由「小姐 App」和「管理員 App」開著時定期呼叫；用 remindedBlock 避免重複送
+Future<void> maybeSendShiftReminders() async {
+  final now = DateTime.now();
+  for (final a in store.attendances) {
+    if (a.clockOut != null) continue; // 只看還在上班的
+    final mins = now.difference(a.clockIn).inMinutes;
+    if (mins < 110) continue; // 還沒到 1 小時 50 分
+    final dueBlock = ((mins - 110) ~/ 120) + 1; // 第幾節快滿
+    if (dueBlock <= a.remindedBlock) continue; // 這節已經提醒過
+    store.setRemindedBlock(a, dueBlock); // 先記下，避免重複
+    final name = store.nameOf(a.hostessId);
+    await sendDiscordNotify(
+        '⏰ $name 時間要到了！已上班 ${fmtDurationZh(Duration(minutes: mins))}（第 $dueBlock 節快滿 2 小時，約剩 10 分鐘）');
+  }
+}
+
 // 一次上班的工時（還沒下班就算到現在）
 Duration shiftDuration(Attendance a) {
   final end = a.clockOut ?? DateTime.now();
@@ -464,6 +481,7 @@ class Attendance {
   int price; // 每台單價
   int adjust; // 微調金額（半台加成等，可正可負）
   bool settled; // 是否已結清
+  int remindedBlock; // 已提醒到第幾節（避免重複通知）
   Attendance({
     this.docId = '',
     required this.hostessId,
@@ -477,6 +495,7 @@ class Attendance {
     this.price = 0,
     this.adjust = 0,
     this.settled = false,
+    this.remindedBlock = 0,
   });
   int get amount => (tai * price).round() + adjust; // 小計＝台數×單價＋微調
 }
@@ -624,6 +643,7 @@ class AppStore extends ChangeNotifier {
           price: (m['price'] as num?)?.toInt() ?? 0,
           adjust: (m['adjust'] as num?)?.toInt() ?? 0,
           settled: (m['settled'] ?? false) as bool,
+          remindedBlock: (m['remindedBlock'] as num?)?.toInt() ?? 0,
         );
       }).toList();
       notifyListeners();
@@ -813,6 +833,15 @@ class AppStore extends ChangeNotifier {
   // 管理員：標記已結清／未結清
   void setSettled(Attendance a, bool settled) {
     _db.collection('attendances').doc(a.docId).update({'settled': settled});
+  }
+
+  // 記錄已提醒到第幾節（即時提醒用，避免重複）
+  void setRemindedBlock(Attendance a, int block) {
+    a.remindedBlock = block; // 先改本地，避免同一輪重複送
+    _db
+        .collection('attendances')
+        .doc(a.docId)
+        .update({'remindedBlock': block});
   }
 
   // 管理員：設定某一筆的備註
@@ -1402,6 +1431,7 @@ class _HostessHomeState extends State<HostessHome> {
     // 即時定位：App 開著、上班中時，每 20 秒回報一次位置
     _liveTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       _reportLocation();
+      maybeSendShiftReminders(); // 快滿一節時提醒
     });
   }
 
@@ -1926,6 +1956,22 @@ class AdminHome extends StatefulWidget {
 
 class _AdminHomeState extends State<AdminHome> {
   int tab = 0;
+  Timer? _reminderTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // 管理員 App 開著時，每 30 秒檢查有沒有人快滿一節，要提醒
+    maybeSendShiftReminders();
+    _reminderTimer = Timer.periodic(
+        const Duration(seconds: 30), (_) => maybeSendShiftReminders());
+  }
+
+  @override
+  void dispose() {
+    _reminderTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
