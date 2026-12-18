@@ -2,7 +2,7 @@
   "name": "jinjue-functions",
   "description": "金爵國際 雲端提醒函式",
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "index.js",
   "private": true,
