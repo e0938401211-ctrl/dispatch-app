@@ -810,6 +810,19 @@ class AppStore extends ChangeNotifier {
     });
   }
 
+  // 管理員手動補登一筆出勤（可指定上班／下班時間）
+  void addManualAttendance(
+      String hostessId, DateTime clockIn, DateTime? clockOut) {
+    _db.collection('attendances').add({
+      'hostessId': hostessId,
+      'place': '',
+      'clockIn': Timestamp.fromDate(clockIn),
+      'clockOut': clockOut == null ? null : Timestamp.fromDate(clockOut),
+      'inLoc': null,
+      'outLoc': null,
+    });
+  }
+
   // 按下班：結束目前這一節
   void clockOut(String hostessId, {LocationPoint? loc}) {
     final att = openAttendance(hostessId);
@@ -2296,6 +2309,15 @@ class HostessDetailPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: pageBg,
       appBar: blackBar(hostess.name),
+      floatingActionButton: Builder(
+        builder: (fabContext) => FloatingActionButton.extended(
+          backgroundColor: Colors.black,
+          foregroundColor: gold,
+          icon: Icon(Icons.add),
+          label: Text(tr('新增出勤')),
+          onPressed: () => addAttendanceDialog(fabContext, hostess),
+        ),
+      ),
       body: ListenableBuilder(
         listenable: store,
         builder: (context, _) => RecordsView(
@@ -2307,7 +2329,7 @@ class HostessDetailPage extends StatelessWidget {
             sectionTitle(tr('今日紀錄')),
             TodayTimeline(hostessId: hostess.id),
             SizedBox(height: 8),
-            Text(tr('※ 下面「出勤明細」每一筆右邊可以幫她補／改下班時間'),
+            Text(tr('※ 右下角「新增出勤」可手動補登；每筆右邊可改下班、記台數'),
                 style: TextStyle(color: Colors.grey, fontSize: 13)),
             SizedBox(height: 20),
           ],
@@ -2315,6 +2337,101 @@ class HostessDetailPage extends StatelessWidget {
       ),
     );
   }
+}
+
+// 管理員：手動新增一筆出勤（選日期、上班、下班時間）
+Future<void> addAttendanceDialog(BuildContext context, Hostess hostess) async {
+  final now = DateTime.now();
+  DateTime date = DateTime(now.year, now.month, now.day);
+  TimeOfDay start = TimeOfDay(hour: 21, minute: 0);
+  TimeOfDay? end; // 可留空＝還沒下班
+  await showDialog(
+    context: context,
+    builder: (dc) => StatefulBuilder(
+      builder: (dc, setD) {
+        String two(int n) => n.toString().padLeft(2, '0');
+        return AlertDialog(
+          title: Text(tr('新增出勤')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.event, color: gold),
+                title: Text(tr('日期')),
+                trailing: Text('${date.month}/${date.day}',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  final d = await showDatePicker(
+                    context: dc,
+                    initialDate: date,
+                    firstDate: DateTime(now.year - 1),
+                    lastDate: DateTime(now.year + 1),
+                  );
+                  if (d != null) setD(() => date = d);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.login, color: Colors.green),
+                title: Text(tr('上班時間')),
+                trailing: Text('${two(start.hour)}:${two(start.minute)}',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  final t = await showTimePicker(context: dc, initialTime: start);
+                  if (t != null) setD(() => start = t);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.logout, color: Colors.red),
+                title: Text(tr('下班時間')),
+                trailing: Text(
+                    end == null
+                        ? tr('還沒下班')
+                        : '${two(end!.hour)}:${two(end!.minute)}',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                onTap: () async {
+                  final t = await showTimePicker(
+                      context: dc, initialTime: end ?? TimeOfDay(hour: 2, minute: 0));
+                  if (t != null) setD(() => end = t);
+                },
+              ),
+              if (end != null)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => setD(() => end = null),
+                    child: Text(tr('改成還沒下班')),
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dc), child: Text(tr('取消'))),
+            TextButton(
+              onPressed: () {
+                final ci =
+                    DateTime(date.year, date.month, date.day, start.hour, start.minute);
+                DateTime? co;
+                if (end != null) {
+                  co = DateTime(
+                      date.year, date.month, date.day, end!.hour, end!.minute);
+                  if (!co.isAfter(ci)) {
+                    co = co.add(const Duration(days: 1)); // 跨夜
+                  }
+                }
+                store.addManualAttendance(hostess.id, ci, co);
+                Navigator.pop(dc);
+              },
+              child: Text(tr('新增')),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 // 管理員：編輯某一筆的備註
