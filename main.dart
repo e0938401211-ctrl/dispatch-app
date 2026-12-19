@@ -478,8 +478,10 @@ class Attendance {
   LocationPoint? inLoc; // 上班打卡位置
   LocationPoint? outLoc; // 下班打卡位置
   String note; // 管理員備註
-  double tai; // 台數（可小數，例如 1.5）
-  int price; // 每台單價
+  double tai; // 轉台 台數（可小數，例如 1.5）
+  int price; // 轉台 每台單價
+  double taiChuan; // 傳播 台數
+  int priceChuan; // 傳播 每台單價
   int adjust; // 微調金額（半台加成等，可正可負）
   bool settled; // 是否已結清
   int remindedBlock; // 已提醒到第幾節（避免重複通知）
@@ -494,11 +496,16 @@ class Attendance {
     this.note = '',
     this.tai = 0,
     this.price = 0,
+    this.taiChuan = 0,
+    this.priceChuan = 0,
     this.adjust = 0,
     this.settled = false,
     this.remindedBlock = 0,
   });
-  int get amount => (tai * price).round() + adjust; // 小計＝台數×單價＋微調
+  double get taiTotal => tai + taiChuan; // 總台數
+  int get amountZhuan => (tai * price).round(); // 轉台金額
+  int get amountChuan => (taiChuan * priceChuan).round(); // 傳播金額
+  int get amount => amountZhuan + amountChuan + adjust; // 小計
 }
 
 enum WorkStatus { notIn, working, off }
@@ -642,6 +649,8 @@ class AppStore extends ChangeNotifier {
           note: (m['note'] ?? '') as String,
           tai: (m['tai'] as num?)?.toDouble() ?? 0,
           price: (m['price'] as num?)?.toInt() ?? 0,
+          taiChuan: (m['taiChuan'] as num?)?.toDouble() ?? 0,
+          priceChuan: (m['priceChuan'] as num?)?.toInt() ?? 0,
           adjust: (m['adjust'] as num?)?.toInt() ?? 0,
           settled: (m['settled'] ?? false) as bool,
           remindedBlock: (m['remindedBlock'] as num?)?.toInt() ?? 0,
@@ -850,11 +859,14 @@ class AppStore extends ChangeNotifier {
     _db.collection('attendances').doc(a.docId).update({'note': note.trim()});
   }
 
-  // 管理員：設定某一筆的台數、單價與微調金額
-  void setTai(Attendance a, double tai, int price, int adjust) {
+  // 管理員：設定某一筆的台數、單價與微調金額（轉台＋傳播）
+  void setTai(Attendance a, double tai, int price, double taiChuan,
+      int priceChuan, int adjust) {
     _db.collection('attendances').doc(a.docId).update({
       'tai': tai,
       'price': price,
+      'taiChuan': taiChuan,
+      'priceChuan': priceChuan,
       'adjust': adjust,
     });
   }
@@ -1726,15 +1738,17 @@ class RecordsView extends StatelessWidget {
     for (final dayAtts in byDay.values) {
       monthTotal += totalWorked(dayAtts);
     }
-    // 本月台數與業績金額
-    var monthTai = 0.0;
+    // 本月台數與業績金額（分轉台／傳播）
+    var monthTaiZ = 0.0, monthTaiC = 0.0;
     var monthMoney = 0;
     var monthUnsettled = 0; // 未結清金額
     for (final a in atts) {
-      monthTai += a.tai;
+      monthTaiZ += a.tai;
+      monthTaiC += a.taiChuan;
       monthMoney += a.amount;
       if (!a.settled) monthUnsettled += a.amount;
     }
+    final monthTai = monthTaiZ + monthTaiC;
 
     return ListView(
       padding: EdgeInsets.all(16),
@@ -1762,9 +1776,19 @@ class RecordsView extends StatelessWidget {
           SizedBox(height: 8),
           Row(
             children: [
-              statBox(tr('台數'), tr('{0} 台', [fmtTai(monthTai)]),
+              statBox(tr('轉台'), tr('{0} 台', [fmtTai(monthTaiZ)]),
                   color: Colors.teal),
               SizedBox(width: 8),
+              statBox(tr('傳播'), tr('{0} 台', [fmtTai(monthTaiC)]),
+                  color: Colors.deepPurple),
+              SizedBox(width: 8),
+              statBox(tr('總台數'), tr('{0} 台', [fmtTai(monthTai)]),
+                  color: Colors.blueGrey),
+            ],
+          ),
+          SizedBox(height: 8),
+          Row(
+            children: [
               statBox(tr('業績'), fmtMoney(monthMoney), color: Colors.green),
               SizedBox(width: 8),
               statBox(tr('未結清'), fmtMoney(monthUnsettled),
@@ -1817,15 +1841,34 @@ class RecordsView extends StatelessWidget {
                             SizedBox(height: 2),
                             Text(timeText,
                                 style: TextStyle(color: Colors.grey.shade700)),
-                            if (canEdit && a.tai > 0)
+                            if (canEdit && a.amount != 0) ...[
+                              if (a.tai > 0)
+                                Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Text(
+                                      '🎲 轉台 ${fmtTai(a.tai)} 台 × ${fmtMoney(a.price)} = ${fmtMoney(a.amountZhuan)}',
+                                      style: TextStyle(
+                                          color: Colors.teal.shade700,
+                                          fontWeight: FontWeight.w600)),
+                                ),
+                              if (a.taiChuan > 0)
+                                Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Text(
+                                      '📣 傳播 ${fmtTai(a.taiChuan)} 台 × ${fmtMoney(a.priceChuan)} = ${fmtMoney(a.amountChuan)}',
+                                      style: TextStyle(
+                                          color: Colors.deepPurple.shade400,
+                                          fontWeight: FontWeight.w600)),
+                                ),
                               Padding(
                                 padding: EdgeInsets.only(top: 2),
                                 child: Text(
-                                    '🎲 ${fmtTai(a.tai)} 台 × ${fmtMoney(a.price)}${a.adjust != 0 ? (a.adjust > 0 ? ' ＋${fmtMoney(a.adjust)}' : ' −${fmtMoney(-a.adjust)}') : ''} = ${fmtMoney(a.amount)}',
+                                    '＝ 合計 ${fmtMoney(a.amount)}${a.adjust != 0 ? (a.adjust > 0 ? '（含微調 ＋${fmtMoney(a.adjust)}）' : '（含微調 −${fmtMoney(-a.adjust)}）') : ''}',
                                     style: TextStyle(
                                         color: Colors.green.shade700,
-                                        fontWeight: FontWeight.w600)),
+                                        fontWeight: FontWeight.bold)),
                               ),
+                            ],
                             if (canEdit && a.note.isNotEmpty)
                               Padding(
                                 padding: EdgeInsets.only(top: 2),
@@ -1877,7 +1920,9 @@ class RecordsView extends StatelessWidget {
                             icon: Icon(Icons.confirmation_number,
                                 size: 16, color: Colors.green),
                             label: Text(
-                                a.tai > 0 ? '${fmtTai(a.tai)} 台' : tr('台數'),
+                                a.taiTotal > 0
+                                    ? '${fmtTai(a.taiTotal)} 台'
+                                    : tr('台數'),
                                 style: TextStyle(color: Colors.green)),
                             style: OutlinedButton.styleFrom(
                                 side: BorderSide(color: Colors.green)),
@@ -2068,7 +2113,7 @@ class _AdminTodayViewState extends State<AdminTodayView> {
       totalDur += dur;
       totalSessions += sessionCount(dur);
       for (final a in atts) {
-        totalTai += a.tai;
+        totalTai += a.taiTotal;
         totalMoney += a.amount;
       }
     }
@@ -2290,129 +2335,131 @@ String fmtMoney(int n) {
   return '${n < 0 ? '-' : ''}\$$buf';
 }
 
-// 管理員：編輯某一筆的台數（單價自動用設定頁的預設單價，不用手動打）
+// 管理員：編輯某一筆的台數（分「轉台」「傳播」兩種，單價自動帶預設值）
 Future<void> editTaiDialog(BuildContext context, Attendance a) async {
-  final taiController =
+  // 轉台：單價預設用設定頁的「轉台單價」(defaultPrice)
+  final taiZController =
       TextEditingController(text: a.tai > 0 ? fmtTai(a.tai) : '');
-  // 設定頁的兩種預設單價（去掉 0 和重複）
-  final presets = <int>[];
-  for (final p in [store.defaultPrice, store.defaultPrice2]) {
-    if (p > 0 && !presets.contains(p)) presets.add(p);
+  final priceZStart = a.price > 0 ? a.price : store.defaultPrice;
+  final priceZController =
+      TextEditingController(text: priceZStart > 0 ? '$priceZStart' : '');
+  // 傳播：單價預設用設定頁的「傳播單價」(defaultPrice2)
+  final taiCController =
+      TextEditingController(text: a.taiChuan > 0 ? fmtTai(a.taiChuan) : '');
+  final priceCStart = a.priceChuan > 0 ? a.priceChuan : store.defaultPrice2;
+  final priceCController =
+      TextEditingController(text: priceCStart > 0 ? '$priceCStart' : '');
+  int adjust = a.adjust;
+
+  Widget section(String label, Color color, TextEditingController taiC,
+      TextEditingController priceC, void Function(void Function()) setD) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label,
+            style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.bold, color: color)),
+        SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              flex: 5,
+              child: TextField(
+                controller: taiC,
+                keyboardType:
+                    TextInputType.numberWithOptions(decimal: true),
+                onChanged: (_) => setD(() {}),
+                decoration: InputDecoration(
+                  labelText: tr('台數'),
+                  suffixText: tr('台'),
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ),
+            SizedBox(width: 8),
+            Expanded(
+              flex: 5,
+              child: TextField(
+                controller: priceC,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setD(() {}),
+                decoration: InputDecoration(
+                  labelText: tr('單價'),
+                  prefixText: '\$ ',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
-  // 這筆的起始單價：已有就用這筆的，否則用第一個預設
-  int price = a.price > 0 ? a.price : (presets.isNotEmpty ? presets.first : 0);
-  // 若這筆單價不在預設清單裡，就當成「自訂」
-  bool custom = price > 0 && !presets.contains(price);
-  final priceController = TextEditingController(text: price > 0 ? '$price' : '');
-  int adjust = a.adjust; // 微調金額
+
   await showDialog(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, setD) {
-        final tai = double.tryParse(taiController.text.trim()) ?? 0;
-        if (custom) price = int.tryParse(priceController.text.trim()) ?? 0;
+        final taiZ = double.tryParse(taiZController.text.trim()) ?? 0;
+        final priceZ = int.tryParse(priceZController.text.trim()) ?? 0;
+        final taiC = double.tryParse(taiCController.text.trim()) ?? 0;
+        final priceC = int.tryParse(priceCController.text.trim()) ?? 0;
+        final subtotal =
+            (taiZ * priceZ).round() + (taiC * priceC).round() + adjust;
         return AlertDialog(
           title: Text(tr('記台數')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 只要填台數，金額自動算（可輸入小數，例如 1.5）
-              TextField(
-                controller: taiController,
-                keyboardType:
-                    TextInputType.numberWithOptions(decimal: true),
-                autofocus: true,
-                onChanged: (_) => setD(() {}),
-                decoration: InputDecoration(
-                  labelText: tr('台數（可小數，例如 1.5）'),
-                  suffixText: tr('台'),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              SizedBox(height: 12),
-              if (presets.isEmpty && !custom)
-                Text(tr('⚠ 還沒設定單價，請先到設定頁設定「每台單價」'),
-                    style: TextStyle(color: Colors.red))
-              else ...[
-                Text(tr('選每台單價'),
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade700)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                section(tr('轉台'), Colors.teal, taiZController, priceZController,
+                    setD),
+                SizedBox(height: 16),
+                section(tr('傳播'), Colors.deepPurple, taiCController,
+                    priceCController, setD),
+                SizedBox(height: 14),
+                Text(tr('微調金額（半台加成等）'),
+                    style:
+                        TextStyle(fontSize: 14, color: Colors.grey.shade700)),
                 SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    ...presets.map((p) => ChoiceChip(
-                          label: Text(fmtMoney(p)),
-                          selected: !custom && price == p,
-                          onSelected: (_) => setD(() {
-                            custom = false;
-                            price = p;
-                          }),
-                        )),
-                    ChoiceChip(
-                      label: Text(tr('其他')),
-                      selected: custom,
-                      onSelected: (_) => setD(() => custom = true),
-                    ),
+                    OutlinedButton(
+                        onPressed: () => setD(() => adjust += 50),
+                        child: Text('+50')),
+                    OutlinedButton(
+                        onPressed: () => setD(() => adjust += 100),
+                        child: Text('+100')),
+                    OutlinedButton(
+                        onPressed: () => setD(() => adjust -= 50),
+                        child: Text('−50')),
+                    TextButton(
+                        onPressed: () => setD(() => adjust = 0),
+                        child: Text(tr('歸零'))),
+                    if (adjust != 0)
+                      Text(
+                          adjust > 0
+                              ? '＋${fmtMoney(adjust)}'
+                              : '−${fmtMoney(-adjust)}',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: adjust > 0 ? Colors.green : Colors.red)),
                   ],
                 ),
-                if (custom)
-                  Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: TextField(
-                      controller: priceController,
-                      keyboardType: TextInputType.number,
-                      onChanged: (_) => setD(() {}),
-                      decoration: InputDecoration(
-                        labelText: tr('自訂單價'),
-                        prefixText: '\$ ',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
+                SizedBox(height: 16),
+                Text(tr('小計：{0}', [fmtMoney(subtotal)]),
+                    style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.green.shade700)),
               ],
-              SizedBox(height: 14),
-              // 微調金額：半台加成等（可 +50 / +100 / -50 / 歸零）
-              Text(tr('微調金額（半台加成等）'),
-                  style: TextStyle(fontSize: 14, color: Colors.grey.shade700)),
-              SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  OutlinedButton(
-                      onPressed: () => setD(() => adjust += 50),
-                      child: Text('+50')),
-                  OutlinedButton(
-                      onPressed: () => setD(() => adjust += 100),
-                      child: Text('+100')),
-                  OutlinedButton(
-                      onPressed: () => setD(() => adjust -= 50),
-                      child: Text('−50')),
-                  TextButton(
-                      onPressed: () => setD(() => adjust = 0),
-                      child: Text(tr('歸零'))),
-                  if (adjust != 0)
-                    Text(
-                        adjust > 0
-                            ? '＋${fmtMoney(adjust)}'
-                            : '−${fmtMoney(-adjust)}',
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: adjust > 0 ? Colors.green : Colors.red)),
-                ],
-              ),
-              SizedBox(height: 16),
-              Text(
-                  tr('小計：{0}',
-                      [fmtMoney((tai * price).round() + adjust)]),
-                  style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.green.shade700)),
-            ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2421,7 +2468,7 @@ Future<void> editTaiDialog(BuildContext context, Attendance a) async {
             ),
             TextButton(
               onPressed: () {
-                store.setTai(a, tai, price, adjust);
+                store.setTai(a, taiZ, priceZ, taiC, priceC, adjust);
                 Navigator.pop(dialogContext);
               },
               child: Text(tr('儲存')),
@@ -3574,7 +3621,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                     controller: priceController,
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(
-                      labelText: tr('每台單價 A'),
+                      labelText: tr('轉台 每台單價'),
                       prefixText: '\$ ',
                       border: OutlineInputBorder(),
                       isDense: true,
@@ -3585,9 +3632,9 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                     controller: price2Controller,
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(
-                      labelText: tr('每台單價 B（可不填）'),
+                      labelText: tr('傳播 每台單價'),
                       prefixText: '\$ ',
-                      helperText: tr('設兩種價錢後，記台數時可以直接選 A 或 B'),
+                      helperText: tr('記台數時，轉台／傳播會各自自動帶入這裡的單價'),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
