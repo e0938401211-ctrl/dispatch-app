@@ -62,6 +62,7 @@ exports.shiftReminder = functions
       if (!a.clockIn || typeof a.clockIn.toMillis !== "function") continue;
       const mins = Math.floor((now - a.clockIn.toMillis()) / 60000);
       if (mins < 110) continue; // 還沒到 1 小時 50 分
+      if (mins > 840) continue; // 超過 14 小時＝忘記按下班的舊紀錄，不再提醒
 
       const dueBlock = Math.floor((mins - 110) / 120) + 1; // 第幾節快滿
       if (dueBlock <= (a.remindedBlock || 0)) continue; // 這節已提醒過
