@@ -264,6 +264,7 @@ Future<void> maybeSendShiftReminders() async {
     if (a.clockOut != null) continue; // 只看還在上班的
     final mins = now.difference(a.clockIn).inMinutes;
     if (mins < 110) continue; // 還沒到 1 小時 50 分
+    if (mins > 840) continue; // 超過 14 小時＝忘記按下班的舊紀錄，不提醒
     final dueBlock = ((mins - 110) ~/ 120) + 1; // 第幾節快滿
     if (dueBlock <= a.remindedBlock) continue; // 這節已經提醒過
     store.setRemindedBlock(a, dueBlock); // 先記下，避免重複
