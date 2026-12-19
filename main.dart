@@ -810,9 +810,14 @@ class AppStore extends ChangeNotifier {
     });
   }
 
-  // 管理員手動補登一筆出勤（可指定上班／下班時間）
+  // 管理員手動補登一筆出勤（可指定上班／下班時間，並一併填台數）
   void addManualAttendance(
-      String hostessId, DateTime clockIn, DateTime? clockOut) {
+      String hostessId, DateTime clockIn, DateTime? clockOut,
+      {double tai = 0,
+      int price = 0,
+      double taiChuan = 0,
+      int priceChuan = 0,
+      int adjust = 0}) {
     _db.collection('attendances').add({
       'hostessId': hostessId,
       'place': '',
@@ -820,6 +825,11 @@ class AppStore extends ChangeNotifier {
       'clockOut': clockOut == null ? null : Timestamp.fromDate(clockOut),
       'inLoc': null,
       'outLoc': null,
+      'tai': tai,
+      'price': price,
+      'taiChuan': taiChuan,
+      'priceChuan': priceChuan,
+      'adjust': adjust,
     });
   }
 
@@ -2339,22 +2349,96 @@ class HostessDetailPage extends StatelessWidget {
   }
 }
 
+// 微調小按鈕
+Widget _adjChip(String label, VoidCallback onTap) {
+  return Padding(
+    padding: EdgeInsets.only(right: 4),
+    child: InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.grey),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(label, style: TextStyle(fontSize: 13)),
+      ),
+    ),
+  );
+}
+
 // 管理員：手動新增一筆出勤（選日期、上班、下班時間）
 Future<void> addAttendanceDialog(BuildContext context, Hostess hostess) async {
   final now = DateTime.now();
   DateTime date = DateTime(now.year, now.month, now.day);
   TimeOfDay start = TimeOfDay(hour: 21, minute: 0);
   TimeOfDay? end; // 可留空＝還沒下班
+  // 台數欄位（可留空）
+  final taiZC = TextEditingController();
+  final priceZC = TextEditingController(
+      text: store.defaultPrice > 0 ? '${store.defaultPrice}' : '');
+  final taiCC = TextEditingController();
+  final priceCC = TextEditingController(
+      text: store.defaultPrice2 > 0 ? '${store.defaultPrice2}' : '');
+  int adjust = 0;
   await showDialog(
     context: context,
     builder: (dc) => StatefulBuilder(
       builder: (dc, setD) {
         String two(int n) => n.toString().padLeft(2, '0');
+        final tZ = double.tryParse(taiZC.text.trim()) ?? 0;
+        final pZ = int.tryParse(priceZC.text.trim()) ?? 0;
+        final tC = double.tryParse(taiCC.text.trim()) ?? 0;
+        final pC = int.tryParse(priceCC.text.trim()) ?? 0;
+        final subtotal = (tZ * pZ).round() + (tC * pC).round() + adjust;
+        Widget taiRow(String label, Color color, TextEditingController tc,
+            TextEditingController pc) {
+          return Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                    width: 48,
+                    child: Text(label,
+                        style: TextStyle(
+                            color: color, fontWeight: FontWeight.bold))),
+                Expanded(
+                  child: TextField(
+                    controller: tc,
+                    keyboardType:
+                        TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setD(() {}),
+                    decoration: InputDecoration(
+                        labelText: tr('台數'),
+                        suffixText: tr('台'),
+                        isDense: true,
+                        border: OutlineInputBorder()),
+                  ),
+                ),
+                SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: pc,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setD(() {}),
+                    decoration: InputDecoration(
+                        labelText: tr('單價'),
+                        prefixText: '\$ ',
+                        isDense: true,
+                        border: OutlineInputBorder()),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
         return AlertDialog(
           title: Text(tr('新增出勤')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.event, color: gold),
@@ -2405,7 +2489,45 @@ Future<void> addAttendanceDialog(BuildContext context, Hostess hostess) async {
                     child: Text(tr('改成還沒下班')),
                   ),
                 ),
-            ],
+              Divider(height: 24),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(tr('台數（可留空，之後再記也行）'),
+                    style: TextStyle(color: Colors.grey, fontSize: 13)),
+              ),
+              taiRow(tr('轉台'), Colors.teal, taiZC, priceZC),
+              taiRow(tr('傳播'), Colors.deepPurple, taiCC, priceCC),
+              Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: Row(
+                  children: [
+                    Text(tr('微調'),
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    SizedBox(width: 8),
+                    _adjChip('+50', () => setD(() => adjust += 50)),
+                    _adjChip('+100', () => setD(() => adjust += 100)),
+                    _adjChip('-50', () => setD(() => adjust -= 50)),
+                    _adjChip(tr('歸零'), () => setD(() => adjust = 0)),
+                    Spacer(),
+                    Text(adjust == 0
+                        ? ''
+                        : (adjust > 0 ? '+$adjust' : '$adjust')),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(tr('合計 {0}', [fmtMoney(subtotal)]),
+                      style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: gold)),
+                ),
+              ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2422,7 +2544,12 @@ Future<void> addAttendanceDialog(BuildContext context, Hostess hostess) async {
                     co = co.add(const Duration(days: 1)); // 跨夜
                   }
                 }
-                store.addManualAttendance(hostess.id, ci, co);
+                store.addManualAttendance(hostess.id, ci, co,
+                    tai: tZ,
+                    price: pZ,
+                    taiChuan: tC,
+                    priceChuan: pC,
+                    adjust: adjust);
                 Navigator.pop(dc);
               },
               child: Text(tr('新增')),
