@@ -50,19 +50,29 @@ exports.shiftReminder = functions
       .get();
     if (snap.empty) return null;
 
-    // 小姐名字對照表
+    // 小姐名字 / 狀態對照表
     const hostSnap = await db.collection("hostesses").get();
     const names = {};
+    const alive = {}; // 帳號是否還存在且未停用
     hostSnap.forEach((d) => {
       names[d.id] = d.data().name || "";
+      alive[d.id] = d.data().active !== false; // 預設視為啟用
     });
 
     for (const doc of snap.docs) {
       const a = doc.data();
       if (!a.clockIn || typeof a.clockIn.toMillis !== "function") continue;
       const mins = Math.floor((now - a.clockIn.toMillis()) / 60000);
+
+      // 已刪除/停用的帳號、或超過 14 小時忘了按下班的舊紀錄：
+      // 直接幫它補上下班（＝上班時間），讓它永遠離開「上班中」清單，不再被掃到、也不再提醒。
+      const isDeleted = !(a.hostessId in alive) || alive[a.hostessId] === false;
+      if (isDeleted || mins > 840) {
+        await doc.ref.update({ clockOut: a.clockIn });
+        continue;
+      }
+
       if (mins < 110) continue; // 還沒到 1 小時 50 分
-      if (mins > 840) continue; // 超過 14 小時＝忘記按下班的舊紀錄，不再提醒
 
       const dueBlock = Math.floor((mins - 110) / 120) + 1; // 第幾節快滿
       if (dueBlock <= (a.remindedBlock || 0)) continue; // 這節已提醒過
